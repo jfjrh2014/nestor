@@ -384,6 +384,7 @@ func (y *Yadm) Import() (*Result, error) {
 	// home" and the import added nothing (probed 2026-11-26 with real
 	// yadm). Resolve relative lines against the work tree yadm reports.
 	workTree := ""
+	seenAlt := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -412,6 +413,28 @@ func (y *Yadm) Import() (*Result, error) {
 		rel = filepath.ToSlash(rel)
 		line = abs
 
+		// yadm alternates (".gitconfig##os.Linux", ".gitconfig##default",
+		// "##template") are candidates, not dotfiles: 'yadm alt' links or
+		// renders the selected one at the real path (~/.gitconfig). Importing
+		// them literally managed every "##" file under its raw name and left
+		// ~/.gitconfig itself unmanaged, so 'up' on another machine wrote
+		// ".gitconfig##os.Linux" and no .gitconfig (probed 2026-11-29 with
+		// yadm 3.5.0). Import the real path once, from the file yadm selected
+		// on this machine; with no selected file on disk there is nothing
+		// to copy, so skip it.
+		if target := yadmAltTarget(rel); target != rel {
+			if seenAlt[target] {
+				continue
+			}
+			seenAlt[target] = true
+			live := filepath.Join(filepath.Clean(home), filepath.FromSlash(target))
+			if fi, err := os.Stat(live); err != nil || fi.IsDir() {
+				res.Skipped++
+				continue
+			}
+			rel, line = target, live
+		}
+
 		// yadm files are plain (yadm's own templates are ##template
 		// alternates, not something nestor can render), so they copy as is.
 		res.Dotfiles = append(res.Dotfiles, config.Template{
@@ -421,6 +444,21 @@ func (y *Yadm) Import() (*Result, error) {
 		res.Origins["~/"+rel] = line
 	}
 	return res, nil
+}
+
+// yadmAltTarget strips yadm's alternate suffix ("##<conditions>") from every
+// component of a work-tree-relative path, giving the path 'yadm alt' links
+// or renders the selected alternate to. Directory alternates
+// (".config/foo##os.Linux/bar") resolve the same way. Paths without "##"
+// come back unchanged.
+func yadmAltTarget(rel string) string {
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		if idx := strings.Index(part, "##"); idx > 0 {
+			parts[i] = part[:idx]
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 // MergeResult merges an import result into a config.

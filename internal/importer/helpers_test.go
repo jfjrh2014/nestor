@@ -433,3 +433,105 @@ func TestYadmImportRefusesUnknownWorkTree(t *testing.T) {
 		t.Errorf("error should name the work tree, got: %v", err)
 	}
 }
+
+// yadm alternates are candidates for one real path: import the path 'yadm
+// alt' linked (or rendered) once, from the selected file, never the "##"
+// names themselves (probed 2026-11-29 with yadm 3.5.0).
+func TestYadmImportResolvesAlternates(t *testing.T) {
+	home := t.TempDir()
+	origHome := osUserHomeDir
+	osUserHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { osUserHomeDir = origHome })
+
+	write := func(rel, body string) {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".bashrc", "export A=1\n")
+	write(".gitconfig##os.Linux", "linux-version\n")
+	write(".gitconfig##default", "default-version\n")
+	write(".config/foo##os.Linux/bar", "dir-alt\n")
+	if err := os.Symlink(".gitconfig##os.Linux", filepath.Join(home, ".gitconfig")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("foo##os.Linux", filepath.Join(home, ".config", "foo")); err != nil {
+		t.Fatal(err)
+	}
+
+	swapRunCommand(t, func(name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "rev-parse --show-toplevel" {
+			return home + "\n", nil
+		}
+		return ".bashrc\n.config/foo##os.Linux/bar\n.gitconfig##default\n.gitconfig##os.Linux\n", nil
+	})
+
+	res, err := (&Yadm{}).Import()
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+
+	got := map[string]string{}
+	for _, d := range res.Dotfiles {
+		if strings.Contains(d.Dest, "##") || strings.Contains(d.Src, "##") {
+			t.Errorf("alternate imported under its raw name: %+v", d)
+		}
+		got[d.Dest] = d.Src
+	}
+	want := map[string]string{"~/.bashrc": ".bashrc", "~/.gitconfig": ".gitconfig", "~/.config/foo/bar": "bar"}
+	if len(got) != len(want) || len(res.Dotfiles) != len(want) {
+		t.Fatalf("dotfiles: got %v, want %v", res.Dotfiles, want)
+	}
+	for dest, src := range want {
+		if got[dest] != src {
+			t.Errorf("%s: src %q, want %q", dest, got[dest], src)
+		}
+	}
+	// the origin is the file yadm selected, read through the link
+	for dest, body := range map[string]string{"~/.gitconfig": "linux-version\n", "~/.config/foo/bar": "dir-alt\n", "~/.bashrc": "export A=1\n"} {
+		data, err := os.ReadFile(res.Origins[dest])
+		if err != nil {
+			t.Fatalf("origin for %s: %v", dest, err)
+		}
+		if string(data) != body {
+			t.Errorf("origin for %s: got %q, want %q", dest, data, body)
+		}
+	}
+	if res.Skipped != 0 {
+		t.Errorf("skipped: got %d, want 0", res.Skipped)
+	}
+}
+
+// An alternate with nothing selected on this machine has no file to copy:
+// skip it instead of managing the "##" name.
+func TestYadmImportSkipsUnselectedAlternate(t *testing.T) {
+	home := t.TempDir()
+	origHome := osUserHomeDir
+	osUserHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { osUserHomeDir = origHome })
+	if err := os.WriteFile(filepath.Join(home, ".vimrc##os.Darwin"), []byte("mac\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	swapRunCommand(t, func(name string, args ...string) (string, error) {
+		if strings.Join(args, " ") == "rev-parse --show-toplevel" {
+			return home + "\n", nil
+		}
+		return ".vimrc##os.Darwin\n", nil
+	})
+
+	res, err := (&Yadm{}).Import()
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if len(res.Dotfiles) != 0 || len(res.Origins) != 0 {
+		t.Errorf("unselected alternate imported: %v %v", res.Dotfiles, res.Origins)
+	}
+	if res.Skipped != 1 {
+		t.Errorf("skipped: got %d, want 1", res.Skipped)
+	}
+}
