@@ -24,6 +24,14 @@ type Result struct {
 	// yadm tracks). Callers materialize templates from it: without a copy the
 	// recorded src never exists and every 'nestor up' reports src-missing.
 	Origins map[string]string
+	// Perms maps a Dest to the file mode its template must carry, for
+	// sources that encode the mode in the name instead of on disk. chezmoi
+	// does: private_dot_netrc is a 0644 file in the source dir (git keeps
+	// no group/world bits) whose target is 0600. Deploy takes a new dest's
+	// mode from the template, so without this the import shipped ~/.netrc
+	// world-readable and executable_ scripts without +x (probed 2026-11-30).
+	// A dest with no entry keeps the origin file's own mode.
+	Perms map[string]os.FileMode
 }
 
 // Importer is the common interface for all import sources.
@@ -153,7 +161,7 @@ func NewChezmoi(sourceDir string) (*Chezmoi, error) {
 func (c *Chezmoi) Name() string { return "chezmoi" }
 
 func (c *Chezmoi) Import() (*Result, error) {
-	res := &Result{Source: c.SourceDir, Origins: map[string]string{}}
+	res := &Result{Source: c.SourceDir, Origins: map[string]string{}, Perms: map[string]os.FileMode{}}
 
 	err := filepath.Walk(c.SourceDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -182,6 +190,7 @@ func (c *Chezmoi) Import() (*Result, error) {
 			Dest: "~/" + dest,
 		})
 		res.Origins["~/"+dest] = path
+		res.Perms["~/"+dest] = chezmoiFilePerm(filepath.Base(rel))
 		return nil
 	})
 	if err != nil {
@@ -193,6 +202,44 @@ func (c *Chezmoi) Import() (*Result, error) {
 // chezmoi attribute prefixes that stack on top of dot_/exact_.
 // Order matters: strip these first, then decode the core prefix.
 var chezmoiAttrPrefixes = []string{"private_", "executable_", "readonly_", "create_", "empty_"}
+
+// chezmoiFilePerm returns the mode chezmoi gives the target of a source file
+// name: 0644, plus x for executable_, minus group/world bits for private_,
+// minus w for readonly_. The attributes are read from the name, never from
+// the source file's mode, which is whatever a git checkout left (0644).
+// literal_ and dot_ end the attribute prefixes.
+func chezmoiFilePerm(name string) os.FileMode {
+	var private, executable, readonly bool
+	for done := false; !done; {
+		switch {
+		case strings.HasPrefix(name, "private_"):
+			name, private = strings.TrimPrefix(name, "private_"), true
+		case strings.HasPrefix(name, "executable_"):
+			name, executable = strings.TrimPrefix(name, "executable_"), true
+		case strings.HasPrefix(name, "readonly_"):
+			name, readonly = strings.TrimPrefix(name, "readonly_"), true
+		case strings.HasPrefix(name, "create_"):
+			name = strings.TrimPrefix(name, "create_")
+		case strings.HasPrefix(name, "empty_"):
+			name = strings.TrimPrefix(name, "empty_")
+		default:
+			done = true
+		}
+	}
+	// Applied after parsing, so the prefix order can't matter:
+	// private_executable_ is 0700, not 0711.
+	perm := os.FileMode(0o644)
+	if executable {
+		perm |= 0o111
+	}
+	if private {
+		perm &^= 0o077
+	}
+	if readonly {
+		perm &^= 0o222
+	}
+	return perm
+}
 
 // skipChezmoiEntry reports whether a raw source name is a chezmoi entry
 // whose contents are not the target file's contents. The type prefixes lead

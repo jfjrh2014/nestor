@@ -495,3 +495,85 @@ func TestImportPlainDotfileDeploysVerbatim(t *testing.T) {
 		}
 	}
 }
+
+// chezmoi keeps file modes in source names (private_, executable_), and its
+// source files are whatever a git checkout left - 0644. Import copied the
+// origin's mode, and deploy creates a new dest with the template's mode, so a
+// fresh machine got ~/.netrc world-readable and scripts without +x
+// (probed 2026-11-30 with the HEAD binary).
+func TestImportChezmoiModesReachDeploy(t *testing.T) {
+	dir, cfgPath := setupImportTest(t)
+	t.Setenv("HOME", dir)
+	src := filepath.Join(dir, "chezmoi")
+	files := map[string]string{
+		"private_dot_netrc":                "machine example.com password hunter2\n",
+		"dot_local/bin/executable_hello":   "#!/bin/sh\necho hi\n",
+		"private_executable_dot_bootstrap": "#!/bin/sh\n",
+		"readonly_dot_pinned":              "pinned\n",
+		"dot_plain":                        "plain\n",
+	}
+	for rel, body := range files {
+		p := filepath.Join(src, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := runImport("chezmoi", src, &buf); err != nil {
+		t.Fatalf("import should succeed, got: %v\n%s", err, buf.String())
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("imported config must load: %v", err)
+	}
+	want := map[string]os.FileMode{
+		"~/.netrc":           0o600,
+		"~/.local/bin/hello": 0o755,
+		"~/.bootstrap":       0o700,
+		"~/.pinned":          0o444,
+		"~/.plain":           0o644,
+	}
+	var temps []dotfiles.Template
+	for _, tm := range cfg.Dotfiles.Templates {
+		perm, ok := want[tm.Dest]
+		if !ok {
+			t.Errorf("unexpected template %+v", tm)
+			continue
+		}
+		info, err := os.Stat(filepath.Join(cfg.Dotfiles.Source, tm.Src))
+		if err != nil {
+			t.Fatalf("template for %s: %v", tm.Dest, err)
+		}
+		if got := info.Mode().Perm(); got != perm {
+			t.Errorf("template for %s: mode %o, want %o", tm.Dest, got, perm)
+		}
+		temps = append(temps, dotfiles.Template{Src: tm.Src, Dest: tm.Dest})
+	}
+	if len(temps) != len(want) {
+		t.Fatalf("want %d templates, got %+v", len(want), cfg.Dotfiles.Templates)
+	}
+
+	d := dotfiles.Deployer{Strategy: dotfiles.StrategyCopy, Source: cfg.Dotfiles.Source}
+	for _, r := range d.DeployAll(temps) {
+		if r.Err != nil {
+			t.Errorf("deploy %s: %v", r.Template.Dest, r.Err)
+		}
+	}
+	for dest, perm := range want {
+		info, err := os.Stat(filepath.Join(dir, strings.TrimPrefix(dest, "~/")))
+		if err != nil {
+			t.Errorf("%s not deployed: %v", dest, err)
+			continue
+		}
+		if got := info.Mode().Perm(); got != perm {
+			t.Errorf("deployed %s: mode %o, want %o", dest, got, perm)
+		}
+	}
+}

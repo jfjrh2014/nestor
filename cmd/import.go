@@ -120,7 +120,7 @@ func runImport(name, srcPath string, w io.Writer) error {
 	// to run the very 'up' that cannot fix it (probed: exit 0, empty source
 	// dir). Same contract as 'add dotfile' and sync capture. On failure the
 	// config is left byte-for-byte as it was.
-	if err := materializeImported(cfg, cfg.Dotfiles.Templates[prevTemplates:], res.Origins, w); err != nil {
+	if err := materializeImported(cfg, cfg.Dotfiles.Templates[prevTemplates:], res.Origins, res.Perms, w); err != nil {
 		return fmt.Errorf("import: %w", err)
 	}
 
@@ -166,7 +166,7 @@ func resolveImporter(name, srcPath string) (importer.Importer, error) {
 // already present on disk is an orphan of unknown content (the dests are new
 // to the config), so the template moves to the first free <base>-N.tmpl
 // instead of adopting it — the rule 'add dotfile' uses.
-func materializeImported(cfg *config.Config, added []config.Template, origins map[string]string, w io.Writer) error {
+func materializeImported(cfg *config.Config, added []config.Template, origins map[string]string, perms map[string]os.FileMode, w io.Writer) error {
 	if len(added) == 0 {
 		return nil
 	}
@@ -224,6 +224,20 @@ func materializeImported(cfg *config.Config, added []config.Template, origins ma
 		used[filepath.Clean(t.Src)] = true
 		if err := os.MkdirAll(filepath.Dir(tmplPath), 0o755); err != nil {
 			return fmt.Errorf("create template dir: %w", err)
+		}
+		// A mode the importer decoded from the source's names (chezmoi's
+		// private_/executable_/readonly_) wins over the origin file's own
+		// mode: deploy creates the dest with the template's mode, so a
+		// private_dot_netrc copied at 0644 deployed ~/.netrc world-readable.
+		if perm, ok := perms[t.Dest]; ok {
+			data, err := os.ReadFile(origins[t.Dest])
+			if err != nil {
+				return fmt.Errorf("copy template for %s: %w", t.Dest, err)
+			}
+			if err := fsutil.WriteFileSync(tmplPath, data, perm); err != nil {
+				return fmt.Errorf("copy template for %s: %w", t.Dest, err)
+			}
+			continue
 		}
 		if err := fsutil.CopyFileSync(origins[t.Dest], tmplPath); err != nil {
 			return fmt.Errorf("copy template for %s: %w", t.Dest, err)

@@ -563,3 +563,36 @@ func TestChezmoiImportMatchesManagedFiles(t *testing.T) {
 		t.Errorf("origin for exact_ file: got %q", o)
 	}
 }
+
+func TestChezmoiFilePerm(t *testing.T) {
+	cases := map[string]os.FileMode{
+		"dot_bashrc":                  0o644,
+		"private_dot_netrc":           0o600,
+		"executable_hello":            0o755,
+		"private_executable_dot_boot": 0o700,
+		"readonly_dot_pinned":         0o444,
+		"private_readonly_dot_key":    0o400,
+		"create_private_dot_token":    0o600,
+		"empty_executable_dot_hook":   0o755,
+		"literal_private_dot_x":       0o644,
+		"dot_private_notes":           0o644,
+	}
+	for name, want := range cases {
+		if got := chezmoiFilePerm(name); got != want {
+			t.Errorf("chezmoiFilePerm(%q) = %o, want %o", name, got, want)
+		}
+	}
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "private_dot_netrc")
+	if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&Chezmoi{SourceDir: dir}).Import()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Perms["~/.netrc"]; got != 0o600 {
+		t.Errorf("Perms[~/.netrc] = %o, want 600 (source file is 0644)", got)
+	}
+}
