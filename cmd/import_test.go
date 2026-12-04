@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -575,5 +576,100 @@ func TestImportChezmoiModesReachDeploy(t *testing.T) {
 		if got := info.Mode().Perm(); got != perm {
 			t.Errorf("deployed %s: mode %o, want %o", dest, got, perm)
 		}
+	}
+}
+
+// A chezmoi private_ directory applies to the directory itself as well as its
+// files. The existing directory case matters: MkdirAll's mode only affects
+// newly created directories and does not tighten an existing 0755 directory.
+func TestImportChezmoiPrivateDirectoryModeReachesDeploy(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		name := "created"
+		if existing {
+			name = "existing"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			cfgPath := filepath.Join(home, "nestor.yml")
+			source := filepath.Join(home, "dotfiles")
+			cfg := &config.Config{
+				Version: 1,
+				Dotfiles: config.Dotfiles{
+					Source: source, Strategy: "copy", Templates: []config.Template{},
+				},
+				Secrets: config.Secrets{Provider: "env"},
+			}
+			data, err := config.Marshal(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfgFile = cfgPath
+			t.Cleanup(func() { cfgFile = "" })
+
+			sshDir := filepath.Join(home, ".ssh")
+			if existing {
+				if err := os.MkdirAll(sshDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(sshDir, "keep"), []byte("user data\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			src := filepath.Join(home, "chezmoi")
+			files := map[string]string{
+				"private_dot_ssh/config":  "Host example\n",
+				"dot_config/app/settings": "enabled=true\n",
+			}
+			for rel, body := range files {
+				p := filepath.Join(src, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var output bytes.Buffer
+			if err := runImport("chezmoi", src, &output); err != nil {
+				t.Fatalf("import: %v\n%s", err, output.String())
+			}
+			cfg, err = config.Load(cfgPath)
+			if err != nil {
+				t.Fatalf("load imported config: %v", err)
+			}
+			if len(cfg.Dotfiles.PrivateDirs) != 1 || cfg.Dotfiles.PrivateDirs[0] != "~/.ssh" {
+				t.Fatalf("private dirs = %v, want [~/.ssh]", cfg.Dotfiles.PrivateDirs)
+			}
+			if err := runUpOut(context.Background(), &output); err != nil {
+				t.Fatalf("up: %v\n%s", err, output.String())
+			}
+
+			info, err := os.Stat(sshDir)
+			if err != nil {
+				t.Fatalf("stat private directory: %v", err)
+			}
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Errorf("private ~/.ssh mode = %04o, want 0700", got)
+			}
+			if existing {
+				if body, err := os.ReadFile(filepath.Join(sshDir, "keep")); err != nil || string(body) != "user data\n" {
+					t.Errorf("existing directory contents changed: %q, %v", body, err)
+				}
+			}
+			ordinaryDir := filepath.Join(home, ".config", "app")
+			ordinary, err := os.Stat(ordinaryDir)
+			if err != nil {
+				t.Fatalf("stat ordinary directory: %v", err)
+			}
+			if got := ordinary.Mode().Perm(); got != 0o755 {
+				t.Errorf("ordinary directory mode = %04o, want 0755", got)
+			}
+		})
 	}
 }

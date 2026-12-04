@@ -24,6 +24,10 @@ type Result struct {
 	// yadm tracks). Callers materialize templates from it: without a copy the
 	// recorded src never exists and every 'nestor up' reports src-missing.
 	Origins map[string]string
+	// PrivateDirs are destination directories whose chezmoi source names
+	// include private_. They must be created/tightened to 0700 before any
+	// imported files beneath them are deployed.
+	PrivateDirs []string
 	// Perms maps a Dest to the file mode its template must carry, for
 	// sources that encode the mode in the name instead of on disk. chezmoi
 	// does: private_dot_netrc is a 0644 file in the source dir (git keeps
@@ -168,6 +172,17 @@ func (c *Chezmoi) Import() (*Result, error) {
 			return err
 		}
 		if info.IsDir() {
+			if filepath.Clean(path) == filepath.Clean(c.SourceDir) {
+				return nil
+			}
+			rel, err := filepath.Rel(c.SourceDir, path)
+			if err != nil {
+				return fmt.Errorf("relative chezmoi dir path: %w", err)
+			}
+			dest := decodeChezmoiDirPath(rel)
+			if dest != "" && dest != "__skip__" && chezmoiFilePerm(filepath.Base(rel))&0o077 == 0 {
+				res.PrivateDirs = append(res.PrivateDirs, "~/"+dest)
+			}
 			return nil
 		}
 
@@ -334,6 +349,18 @@ func decodeChezmoiPath(rel string) string {
 		return ""
 	}
 	return joined
+}
+
+// decodeChezmoiDirPath decodes a directory name as a non-final path component
+// so directory-only attributes such as exact_ are applied just like they are
+// when the directory contains a managed file.
+func decodeChezmoiDirPath(rel string) string {
+	const marker = "_nestor_dir_marker"
+	decoded := decodeChezmoiPath(filepath.Join(rel, marker))
+	if decoded == "" || decoded == "__skip__" {
+		return decoded
+	}
+	return strings.TrimSuffix(decoded, string(filepath.Separator)+marker)
 }
 
 // stripChezmoiSuffix drops chezmoi's target-name suffix attributes from the
@@ -550,6 +577,20 @@ func MergeResult(cfg *config.Config, res *Result) (int, error) {
 	if homeErr != nil {
 		return 0, fmt.Errorf("merging import: resolving home directory: %w", homeErr)
 	}
+	existingPrivateDirs := map[string]bool{}
+	for _, dir := range cfg.Dotfiles.PrivateDirs {
+		existingPrivateDirs[pathutil.CanonicalDest(dir, home)] = true
+	}
+	for _, dir := range res.PrivateDirs {
+		key := pathutil.CanonicalDest(dir, home)
+		if existingPrivateDirs[key] {
+			continue
+		}
+		cfg.Dotfiles.PrivateDirs = append(cfg.Dotfiles.PrivateDirs, dir)
+		existingPrivateDirs[key] = true
+		added++
+	}
+
 	existingDots := map[string]bool{}
 	for _, d := range cfg.Dotfiles.Templates {
 		existingDots[pathutil.CanonicalDest(d.Dest, home)] = true

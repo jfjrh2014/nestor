@@ -162,7 +162,7 @@ func runUpOut(ctx context.Context, w io.Writer) error {
 
 	// Step 4: deploy dotfiles
 	p.Header("dotfiles")
-	if len(cfg.Dotfiles.Templates) == 0 && len(cfg.ProfileDotfiles(profileName)) == 0 {
+	if len(cfg.Dotfiles.Templates) == 0 && len(cfg.ProfileDotfiles(profileName)) == 0 && len(cfg.Dotfiles.PrivateDirs) == 0 {
 		p.Info("no templates declared")
 	} else {
 		strategy := dotfiles.Strategy(cfg.Dotfiles.Strategy)
@@ -211,7 +211,15 @@ func runUpOut(ctx context.Context, w io.Writer) error {
 			protected = append(protected, pathutil.CanonicalDest(live, home))
 		}
 
-		deployer := dotfiles.Deployer{Strategy: strategy, Source: source, ProtectedDests: protected}
+		deployer := dotfiles.Deployer{
+			Strategy: strategy, Source: source, ProtectedDests: protected,
+			PrivateDirs: cfg.Dotfiles.PrivateDirs,
+		}
+		privateDirErrors := deployer.EnsurePrivateDirectories()
+		for _, err := range privateDirErrors {
+			p.Error(err.Error())
+		}
+		noteFailed(len(privateDirErrors), "private directory(s)")
 		results := deployer.DeployAll(temps)
 
 		deployed, failedCount := 0, 0

@@ -81,6 +81,12 @@ func runImport(name, srcPath string, w io.Writer) error {
 			fmt.Fprintf(w, "    + %s\n", d.Dest)
 		}
 	}
+	if len(res.PrivateDirs) > 0 {
+		fmt.Fprintf(w, "  private directories found: %d\n", len(res.PrivateDirs))
+		for _, dir := range res.PrivateDirs {
+			fmt.Fprintf(w, "    + %s (0700)\n", dir)
+		}
+	}
 	if res.Skipped > 0 {
 		fmt.Fprintf(w, "  skipped: %d (unsupported entries)\n", res.Skipped)
 	}

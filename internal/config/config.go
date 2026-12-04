@@ -37,9 +37,10 @@ type Packages struct {
 
 // Dotfiles config
 type Dotfiles struct {
-	Source    string     `yaml:"source"`
-	Strategy  string     `yaml:"strategy"`
-	Templates []Template `yaml:"templates"`
+	Source      string     `yaml:"source"`
+	Strategy    string     `yaml:"strategy"`
+	Templates   []Template `yaml:"templates"`
+	PrivateDirs []string   `yaml:"private_dirs,omitempty"`
 }
 
 // Template maps a source template to a destination
@@ -224,6 +225,21 @@ func (c *Config) validate() error {
 	// command ran from (probed: 'add dotfile' wrote ./~root/dotfiles/*.tmpl).
 	if pathutil.IsOtherUserTilde(c.Dotfiles.Source) {
 		return fmt.Errorf("dotfiles.source %q uses the ~user/... form, which nestor does not expand (templates would land in a literal directory under the current one)", c.Dotfiles.Source)
+	}
+
+	privateDirs := make(map[string]bool, len(c.Dotfiles.PrivateDirs))
+	for i, dir := range c.Dotfiles.PrivateDirs {
+		if dir == "" {
+			return fmt.Errorf("dotfiles.private_dirs[%d]: path is empty", i)
+		}
+		if pathutil.IsOtherUserTilde(dir) {
+			return fmt.Errorf("dotfiles.private_dirs[%d]: path %q uses the ~user/... form, which nestor does not expand", i, dir)
+		}
+		key := pathutil.CanonicalDest(dir, home)
+		if privateDirs[key] {
+			return fmt.Errorf("dotfiles.private_dirs: duplicate path %q", dir)
+		}
+		privateDirs[key] = true
 	}
 
 	// Validate secret provider is known (only when provider or mappings are declared).

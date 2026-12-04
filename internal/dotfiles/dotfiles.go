@@ -63,6 +63,10 @@ func (s Status) String() string {
 type Deployer struct {
 	Strategy Strategy
 	Source   string // root dir that template Src paths resolve from
+	// PrivateDirs are directories whose desired mode is 0700, as decoded from
+	// chezmoi private_ directory attributes. They are secured before deploying
+	// files beneath them, including when the directory already exists.
+	PrivateDirs []string
 	// ProtectedDests are absolute paths the deploy must never write:
 	// declared secret inject targets and nestor's own config file. Config
 	// validation refuses those collisions, but a config written by hand or
@@ -106,6 +110,9 @@ func (d Deployer) Deploy(t Template) Result {
 	if _, err := os.Stat(src); err != nil {
 		return Result{Template: t, Status: StatusError, Err: fmt.Errorf("src: %w", err)}
 	}
+	if err := d.securePrivateDirsFor(dest); err != nil {
+		return Result{Template: t, Status: StatusError, Err: fmt.Errorf("private directory: %w", err)}
+	}
 
 	switch d.Strategy {
 	case StrategySymlink:
@@ -113,6 +120,67 @@ func (d Deployer) Deploy(t Template) Result {
 	default:
 		return d.copy(src, dest, t)
 	}
+}
+
+func (d Deployer) securePrivateDirsFor(dest string) error {
+	home := currentHome()
+	for _, raw := range d.PrivateDirs {
+		dir, err := pathutil.ResolveHome(raw, home)
+		if err != nil {
+			return fmt.Errorf("resolving %q: %w", raw, err)
+		}
+		rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(dest))
+		if err != nil {
+			return fmt.Errorf("comparing %q with %q: %w", dir, dest, err)
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if err := securePrivateDirectory(dir); err != nil {
+			return fmt.Errorf("%q: %w", raw, err)
+		}
+	}
+	return nil
+}
+
+// EnsurePrivateDirectories creates/tightens every configured private dir. It
+// is also used by `up` when the import contains a private directory but no
+// files inside it.
+func (d Deployer) EnsurePrivateDirectories() []error {
+	var errs []error
+	for _, raw := range d.PrivateDirs {
+		dir, err := pathutil.ResolveHome(raw, currentHome())
+		if err == nil {
+			err = securePrivateDirectory(dir)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("private dir %q: %w", raw, err))
+		}
+	}
+	return errs
+}
+
+func securePrivateDirectory(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("path is empty")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create: %w", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("stat: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("path is a symlink; refusing to change its target permissions")
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("path is not a directory")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("chmod 0700: %w", err)
+	}
+	return nil
 }
 
 func (d Deployer) copy(src, dest string, t Template) Result {
