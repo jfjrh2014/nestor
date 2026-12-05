@@ -20,16 +20,19 @@ func swapRunCommand(t *testing.T, fn func(name string, args ...string) (string, 
 }
 
 func TestYadmImport(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skipf("home dir unavailable: %v", err)
-	}
+	home := t.TempDir()
+	origHome := osUserHomeDir
+	osUserHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { osUserHomeDir = origHome })
 
-	var gotName string
-	var gotArgs []string
+	var calls []string
 	swapRunCommand(t, func(name string, args ...string) (string, error) {
-		gotName, gotArgs = name, args
-		return home + "/.bashrc\n" + home + "/.config/nvim/init.vim\n/tmp/outside.txt\n\n", nil
+		call := name + " " + strings.Join(args, " ")
+		calls = append(calls, call)
+		if call == "yadm rev-parse --show-toplevel" {
+			return home + "\n", nil
+		}
+		return ".bashrc\n.config/nvim/init.vim\n", nil
 	})
 
 	y := &Yadm{}
@@ -38,8 +41,8 @@ func TestYadmImport(t *testing.T) {
 		t.Fatalf("Import: %v", err)
 	}
 
-	if gotName != "yadm" || strings.Join(gotArgs, ",") != "list,-a" {
-		t.Errorf("command: got %s %v, want yadm list -a", gotName, gotArgs)
+	if len(calls) != 2 || calls[0] != "yadm list -a" || calls[1] != "yadm rev-parse --show-toplevel" {
+		t.Errorf("commands: got %v, want yadm list -a then yadm rev-parse --show-toplevel", calls)
 	}
 
 	if len(res.Dotfiles) != 2 {
@@ -52,8 +55,11 @@ func TestYadmImport(t *testing.T) {
 	if res.Dotfiles[1].Dest != "~/.config/nvim/init.vim" {
 		t.Errorf("nested dotfile dest: got %q", res.Dotfiles[1].Dest)
 	}
-	if res.Skipped != 1 {
-		t.Errorf("skipped: got %d, want 1 (/tmp/outside.txt is outside home)", res.Skipped)
+	if got, want := res.Origins["~/.bashrc"], filepath.Join(home, ".bashrc"); got != want {
+		t.Errorf("origin: got %q, want %q", got, want)
+	}
+	if res.Skipped != 0 {
+		t.Errorf("skipped: got %d, want 0 (both files are under the work tree)", res.Skipped)
 	}
 }
 
