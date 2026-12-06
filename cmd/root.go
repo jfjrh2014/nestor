@@ -2,8 +2,8 @@ package cmd
 
 import (
 	"context"
-	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/jfjrh2014/nestor/internal/secrets"
 	"github.com/spf13/cobra"
@@ -49,6 +49,11 @@ func configPath() string {
 	if _, err := os.Stat("nestor.yml"); err == nil {
 		return "nestor.yml"
 	}
-	home, _ := os.UserHomeDir()
-	return fmt.Sprintf("%s/.config/nestor/nestor.yml", home)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		// Returning a path rooted at "/.config" when HOME is unavailable can
+		// make sync write a system-root config instead of refusing safely.
+		return ""
+	}
+	return filepath.Join(home, ".config", "nestor", "nestor.yml")
 }

@@ -45,6 +45,14 @@ func runSync(ctx context.Context) error {
 func runSyncOut(ctx context.Context, profileName string, w io.Writer) error {
 	p := ui.New(w)
 
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return fmt.Errorf("sync: home directory: %w", homeErr)
+	}
+	if home == "" {
+		return fmt.Errorf("sync: home directory is empty")
+	}
+
 	// A profile capture needs an existing, valid profile to land in: sync
 	// must never invent config sections the user did not declare, and the
 	// error has to fire BEFORE any scanning so a typo costs nothing.
@@ -105,7 +113,6 @@ func runSyncOut(ctx context.Context, profileName string, w io.Writer) error {
 	// Scan dotfiles
 	p.Header("dotfiles")
 	defaultSourceDir := config.DefaultDotfilesSource()
-	home, _ := os.UserHomeDir()
 	cfg.Dotfiles.Source = defaultSourceDir
 
 	foundDots := scanDotfiles(home)
