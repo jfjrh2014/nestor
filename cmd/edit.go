@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/jfjrh2014/nestor/internal/config"
 	"github.com/jfjrh2014/nestor/internal/dotfiles"
@@ -44,11 +45,16 @@ func runEdit(name string, w io.Writer) error {
 		srcDir = config.DefaultDotfilesSource()
 	}
 
+	srcPath, err := editTemplatePath(srcDir, name)
+	if err != nil {
+		return fmt.Errorf("edit: %w", err)
+	}
 	if err := os.MkdirAll(srcDir, 0o755); err != nil {
 		return fmt.Errorf("create source dir: %w", err)
 	}
-
-	srcPath := filepath.Join(srcDir, name)
+	if err := rejectEditPathSymlinks(srcDir, srcPath); err != nil {
+		return fmt.Errorf("edit: %w", err)
+	}
 
 	// Create empty file if it doesn't exist so the editor has something to open.
 	isNew := false
@@ -81,6 +87,60 @@ func runEdit(name string, w io.Writer) error {
 		fmt.Fprintln(w, "--- end preview ---")
 	}
 
+	return nil
+}
+
+// editTemplatePath keeps an editor target relative to the configured source
+// directory. Without this check, ../ names let `nestor edit` create or modify
+// arbitrary files even though the command promises to edit a source template.
+func editTemplatePath(source, name string) (string, error) {
+	if name == "" || filepath.IsAbs(name) {
+		return "", fmt.Errorf("template path %q must be relative to dotfiles.source", name)
+	}
+	root, err := filepath.Abs(source)
+	if err != nil {
+		return "", fmt.Errorf("resolve source directory: %w", err)
+	}
+	path := filepath.Join(root, name)
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return "", fmt.Errorf("compare template path with source directory: %w", err)
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("template path %q must stay within dotfiles.source", name)
+	}
+	return path, nil
+}
+
+// rejectEditPathSymlinks prevents a relative name from escaping the configured
+// source through an existing symlink component. The source directory itself is
+// an explicit configured root, so a symlink at that root is allowed.
+func rejectEditPathSymlinks(source, path string) error {
+	root, err := filepath.Abs(source)
+	if err != nil {
+		return fmt.Errorf("resolve source directory: %w", err)
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return fmt.Errorf("compare template path with source directory: %w", err)
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %q: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("template path %q traverses symlink %q; refusing to edit through symlinks", path, current)
+		}
+	}
 	return nil
 }
 

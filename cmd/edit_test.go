@@ -36,6 +36,65 @@ func TestEditCreatesNewTemplate(t *testing.T) {
 	}
 }
 
+func TestEditRefusesPathOutsideSource(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	if err := runEdit("../escape.tmpl", &buf); err == nil {
+		t.Error("runEdit accepted a template path outside dotfiles.source")
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "escape.tmpl")); !os.IsNotExist(err) {
+		t.Errorf("path traversal created file outside dotfiles.source: %v", err)
+	}
+	if _, err := os.Lstat(srcDir); !os.IsNotExist(err) {
+		t.Errorf("invalid path created dotfiles.source before refusing: %v", err)
+	}
+}
+
+func TestEditRefusesSymlinkEscape(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	outside := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(srcDir, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	if err := runEdit("link/escape.tmpl", &buf); err == nil {
+		t.Error("runEdit accepted a symlink path outside dotfiles.source")
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "escape.tmpl")); !os.IsNotExist(err) {
+		t.Errorf("symlink escape created file outside dotfiles.source: %v", err)
+	}
+}
+
 func TestEditFailsMissingConfig(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "nonexistent.yml")
