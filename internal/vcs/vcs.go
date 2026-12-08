@@ -36,12 +36,19 @@ func Branch(dir string) (string, error) {
 	if !HasGit() {
 		return "", ErrGitNotFound
 	}
-	out, err := exec.Command("git", "-C", dir, "symbolic-ref", "--short", "HEAD").Output()
+	out, err := exec.Command("git", "-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD").Output()
 	if err != nil {
 		if !IsRepo(dir) {
 			return "", fmt.Errorf("not a git repository: %s", dir)
 		}
-		return "", nil // detached HEAD
+		// symbolic-ref exits 1 for a detached HEAD. Other failures, such as
+		// a malformed HEAD, are not detachment: treating them as an unborn
+		// branch lets EnsureUnbornAligned silently rewrite the user's HEAD.
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading current branch: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
