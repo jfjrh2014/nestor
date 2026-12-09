@@ -573,3 +573,36 @@ func TestUpResultCleanRunStaysOK(t *testing.T) {
 		t.Errorf("deployed dotfile: got %q, err %v", got, err)
 	}
 }
+
+func TestUpRunsPostInstallHooksAndTalliesFailure(t *testing.T) {
+	home := setupUpResultTest(t, true)
+	cfgPath := filepath.Join(home, "nestor.yml")
+	content, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content = append(content, []byte("\npost_install:\n  - \"exit 7\"\n  - \"exit 0\"\n")...)
+	if err := os.WriteFile(cfgPath, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	if err := runUpOut(context.Background(), &buf); err != nil {
+		t.Fatalf("hook failures should be tallied, not abort up: %v", err)
+	}
+	out := buf.String()
+	shellStep := strings.Index(out, "no shell plugins declared")
+	hookStep := strings.Index(out, "post-install hooks")
+	if shellStep < 0 || hookStep < 0 || shellStep >= hookStep {
+		t.Fatalf("hooks should run after the shell setup step:\n%s", out)
+	}
+	if !strings.Contains(out, "hook 1 failed") {
+		t.Errorf("first failing hook was not reported:\n%s", out)
+	}
+	if !strings.Contains(out, "hook 2 completed") {
+		t.Errorf("later hook did not run after the first failed:\n%s", out)
+	}
+	if !strings.Contains(out, upResultLine(t, "warn", "environment is partly up: 1 post-install hook(s) failed (see above)")) {
+		t.Errorf("result must tally the failed hook:\n%s", out)
+	}
+}

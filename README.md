@@ -77,12 +77,17 @@ shells:
     - zsh-users/zsh-autosuggestions
     - starship
 
+post_install:
+  - echo "Environment ready"
+
 profiles:
   personal:
     packages: [discord, spotify]
   work:
     packages: [slack, zoom]
 ```
+
+`post_install` commands run in order after the standard setup steps on every `nestor up`. They use `$SHELL` (or `sh`, falling back when unset) on Unix and `cmd.exe` on Windows. Keep commands idempotent; failures are reported, and later hooks still run.
 
 ## Commands
 

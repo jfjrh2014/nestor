@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jfjrh2014/nestor/internal/pathutil"
 	"gopkg.in/yaml.v3"
@@ -11,12 +12,13 @@ import (
 
 // Config represents the top-level nestor.yml
 type Config struct {
-	Version  int                `yaml:"version"`
-	Packages Packages           `yaml:"packages"`
-	Dotfiles Dotfiles           `yaml:"dotfiles"`
-	Secrets  Secrets            `yaml:"secrets"`
-	Shells   Shells             `yaml:"shells"`
-	Profiles map[string]Profile `yaml:"profiles"`
+	Version     int                `yaml:"version"`
+	Packages    Packages           `yaml:"packages"`
+	Dotfiles    Dotfiles           `yaml:"dotfiles"`
+	Secrets     Secrets            `yaml:"secrets"`
+	Shells      Shells             `yaml:"shells"`
+	PostInstall []string           `yaml:"post_install,omitempty"`
+	Profiles    map[string]Profile `yaml:"profiles"`
 
 	// sourceAsWritten/sourceResolved remember dotfiles.source as the file
 	// spelled it and as Load resolved it for this machine. Marshal writes the
@@ -209,6 +211,11 @@ func (c *Config) validate() error {
 	}
 	if c.Version != 1 {
 		return fmt.Errorf("unsupported config version: %d (only version 1 is supported)", c.Version)
+	}
+	for i, command := range c.PostInstall {
+		if strings.TrimSpace(command) == "" {
+			return fmt.Errorf("post_install[%d]: command is empty", i)
+		}
 	}
 	if c.Dotfiles.Strategy == "" {
 		c.Dotfiles.Strategy = "copy"

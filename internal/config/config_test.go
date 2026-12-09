@@ -43,6 +43,41 @@ profiles: {}
 	}
 }
 
+func TestLoadPostInstallHooksRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nestor.yml")
+	body := "version: 1\npost_install:\n  - echo ready\n  - go test ./...\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.PostInstall) != 2 || cfg.PostInstall[0] != "echo ready" || cfg.PostInstall[1] != "go test ./..." {
+		t.Fatalf("PostInstall = %v, want [echo ready go test ./...]", cfg.PostInstall)
+	}
+
+	data, err := Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var roundTrip Config
+	if err := yaml.Unmarshal(data, &roundTrip); err != nil {
+		t.Fatalf("unmarshal round trip: %v", err)
+	}
+	if len(roundTrip.PostInstall) != 2 || roundTrip.PostInstall[0] != "echo ready" || roundTrip.PostInstall[1] != "go test ./..." {
+		t.Fatalf("round-trip PostInstall = %v", roundTrip.PostInstall)
+	}
+}
+
+func TestValidateRejectsEmptyPostInstallCommand(t *testing.T) {
+	cfg := &Config{Version: 1, PostInstall: []string{"  \t"}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "post_install[0]") {
+		t.Fatalf("Validate error = %v, want empty-command refusal", err)
+	}
+}
+
 func TestLoadMissingVersion(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nestor.yml")

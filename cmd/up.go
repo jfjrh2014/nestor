@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 
 	"github.com/jfjrh2014/nestor/internal/config"
@@ -30,7 +32,7 @@ var upCmd = &cobra.Command{
 	Use:   "up",
 	Short: "Bootstrap your dev environment from nestor.yml",
 	Long: `Detects your OS, installs packages, deploys dotfiles,
-injects secrets, and configures your shell. One command, full setup.
+injects secrets, configures your shell, and runs post-install hooks. One command, full setup.
 
 Use --profile to layer a named profile's packages on top of the base config.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -290,6 +292,10 @@ func runUpOut(ctx context.Context, w io.Writer) error {
 	p.Header("shell")
 	noteFailed(configureShell(p, cfg), "shell step(s)")
 
+	if len(cfg.PostInstall) > 0 {
+		noteFailed(runPostInstallHooks(ctx, p, w, cfg.PostInstall), "post-install hook(s)")
+	}
+
 	p.Header("result")
 	if len(failures) > 0 {
 		p.Warn(fmt.Sprintf("environment is partly up: %s failed (see above)", strings.Join(failures, ", ")))
@@ -298,6 +304,36 @@ func runUpOut(ctx context.Context, w io.Writer) error {
 	}
 
 	return nil
+}
+
+// runPostInstallHooks executes configured commands in order through the
+// platform shell. Hook failures are reported but do not prevent later hooks
+// from running; the caller includes them in the final result tally.
+func runPostInstallHooks(ctx context.Context, p *ui.Printer, w io.Writer, commands []string) int {
+	p.Header("post-install hooks")
+	failed := 0
+	for i, command := range commands {
+		p.Info(fmt.Sprintf("running hook %d/%d", i+1, len(commands)))
+		var cmd *exec.Cmd
+		if runtime.GOOS == "windows" {
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/C", command)
+		} else {
+			shellPath := os.Getenv("SHELL")
+			if shellPath == "" {
+				shellPath = "sh"
+			}
+			cmd = exec.CommandContext(ctx, shellPath, "-c", command)
+		}
+		cmd.Stdout = w
+		cmd.Stderr = w
+		if err := cmd.Run(); err != nil {
+			failed++
+			p.Error(fmt.Sprintf("hook %d failed: %v", i+1, err))
+			continue
+		}
+		p.OK(fmt.Sprintf("hook %d completed", i+1))
+	}
+	return failed
 }
 
 // hasSecrets reports whether there are any secret mappings to act on,
