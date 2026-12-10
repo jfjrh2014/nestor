@@ -118,7 +118,11 @@ func (b *Brewfile) Import() (*Result, error) {
 			continue
 		}
 		kind := parts[0]
-		name := strings.Trim(parts[1], `"'`)
+		// Brewfile entries may add options after a comma, e.g.
+		// `brew "foo", args: ["HEAD"]`. Strip that delimiter before
+		// removing the quotes so it cannot become part of the package name.
+		name := strings.TrimSuffix(parts[1], ",")
+		name = strings.Trim(name, `"'`)
 
 		switch kind {
 		case "tap":

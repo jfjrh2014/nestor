@@ -64,6 +64,27 @@ brew "neovim"
 	}
 }
 
+func TestBrewfileImportParsesEntriesWithOptions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Brewfile")
+	content := "brew \"wget\", args: [\"HEAD\"]\ncask \"firefox\", greedy: true\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bf, err := NewBrewfile(path)
+	if err != nil {
+		t.Fatalf("NewBrewfile: %v", err)
+	}
+	res, err := bf.Import()
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if got, want := strings.Join(res.Packages, "\n"), "brew: wget\nbrew/cask: firefox"; got != want {
+		t.Errorf("packages: got %q, want %q", got, want)
+	}
+}
+
 func TestBrewfileTapIsNotAPackage(t *testing.T) {
 	// Regression: taps used to be emitted as "homebrew/tap: <name>"
 	// package specs. No backend dispatches that manager, so every
@@ -389,6 +410,14 @@ func TestImportSrcNaming(t *testing.T) {
 	for _, c := range srcs {
 		if got := importSrc(c.name, c.tmpl); got != c.want {
 			t.Errorf("importSrc(%q, %v) = %q, want %q", c.name, c.tmpl, got, c.want)
+		}
+	}
+	for name, want := range map[string]string{
+		".vimrc":      ".vimrc",
+		".vimrc.tmpl": ".vimrc.tmpl.literal",
+	} {
+		if got := PlainSrc(name); got != want {
+			t.Errorf("PlainSrc(%q) = %q, want %q", name, got, want)
 		}
 	}
 	numbered := map[string]string{
