@@ -270,3 +270,4 @@ profiles:
 2026-12-07: `nestor edit` now refuses ../ and symlink escapes before opening files or creating the source dir; +2 regression tests, 626 total, full gate green. Next: v0.1 still needs GitHub workflow scope.
 2026-12-08: Branch now distinguishes detached HEAD from malformed HEAD; alignment refuses broken HEAD without rewriting it. +1 regression test, 627 total, full gate and push e2e green. Next: v0.1 still needs GitHub workflow scope.
 2026-12-09: Added ordered post_install shell hooks after up setup; failures are tallied and later hooks still run. +3 tests, 630 total; full gate and both e2e cases green. Next: v0.1 still needs GitHub workflow scope.
+2026-12-10: Brewfile import now strips option commas before formula/cask names, so optioned entries import correctly. +1 regression test, 631 total; full gate and optioned/clean CLI probes green. Left untracked .github/ untouched. Next: v0.1 still needs GitHub workflow scope.
