@@ -218,17 +218,14 @@ func TestSymlinkFallbackCopyOnFailure(t *testing.T) {
 		t.Fatalf("write src: %v", err)
 	}
 
-	// Force the SYMLINK step itself to fail: a non-empty directory planted
-	// at the temp-link name defeats os.Symlink (EEXIST, and the pre-remove
-	// can't clear a non-empty dir), while the non-empty dir at dest defeats
-	// the fallback copy. Permission tricks can't force EACCES under root.
+	// Force the symlink operation to fail through the package seam; the
+	// existing non-empty dest then makes the fallback copy fail too.
+	oldSymlinkFn := symlinkFn
+	symlinkFn = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { symlinkFn = oldSymlinkFn })
 	blocked := filepath.Join(dir, "blocked")
 	if err := os.MkdirAll(filepath.Join(blocked, "sub"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
-	}
-	tmpLinkDir := filepath.Join(dir, "blocked.nestor-tmp-link") // tmp-link name derives from the DEST
-	if err := os.MkdirAll(filepath.Join(tmpLinkDir, "sub"), 0o755); err != nil {
-		t.Fatalf("mkdir tmp-link: %v", err)
 	}
 
 	d := Deployer{Strategy: StrategySymlink, Source: dir}
@@ -1518,13 +1515,11 @@ func TestSymlinkFallbackKeepsCopyLanded(t *testing.T) {
 	if err := os.WriteFile(dest, []byte("OLD\n"), 0o600); err != nil {
 		t.Fatalf("write dest: %v", err)
 	}
-	// Force ONLY the symlink step to fail: a non-empty directory at the
-	// temp-link name defeats the pre-remove and os.Symlink (EEXIST), while
-	// dest itself stays a regular file the fallback can replace.
-	tmpLinkDir := dest + ".nestor-tmp-link"
-	if err := os.MkdirAll(filepath.Join(tmpLinkDir, "sub"), 0o755); err != nil {
-		t.Fatalf("mkdir tmp-link: %v", err)
-	}
+	// Force the symlink operation to fail through the package seam so the
+	// durable copy fallback can be verified independently of host support.
+	oldSymlinkFn := symlinkFn
+	symlinkFn = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { symlinkFn = oldSymlinkFn })
 
 	d := Deployer{Strategy: StrategySymlink, Source: dir}
 	r := d.Deploy(Template{Src: "plain.conf", Dest: dest})
@@ -1757,6 +1752,42 @@ func TestDeployRefusesProtectedDestUncleanSpelling(t *testing.T) {
 	}
 	if len(litter) != 0 {
 		t.Fatalf("temp files left behind: %v", litter)
+	}
+}
+
+// TestSymlinkDeployPreservesExistingTempName: the old deterministic temp path
+// was removed before link creation, so a legitimate neighboring user file
+// with that name disappeared during an otherwise successful deploy.
+func TestSymlinkDeployPreservesExistingTempName(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "plain.conf")
+	if err := os.WriteFile(src, []byte("new content\n"), 0o600); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+	dest := filepath.Join(dir, "rc.conf")
+	reservedLooking := dest + ".nestor-tmp-link"
+	if err := os.WriteFile(reservedLooking, []byte("user data\n"), 0o600); err != nil {
+		t.Fatalf("write neighboring user file: %v", err)
+	}
+
+	d := Deployer{Strategy: StrategySymlink, Source: dir}
+	r := d.Deploy(Template{Src: "plain.conf", Dest: dest})
+	if r.Status != StatusDeployed || r.Err != nil {
+		t.Fatalf("deploy: status=%s err=%v", r.Status, r.Err)
+	}
+	got, err := os.ReadFile(reservedLooking)
+	if err != nil {
+		t.Fatalf("neighboring user file was removed: %v", err)
+	}
+	if string(got) != "user data\n" {
+		t.Fatalf("neighboring user file changed: %q", got)
+	}
+	target, err := os.Readlink(dest)
+	if err != nil {
+		t.Fatalf("dest is not a symlink: %v", err)
+	}
+	if !samePath(target, src) {
+		t.Fatalf("symlink target = %q, want %q", target, src)
 	}
 }
 

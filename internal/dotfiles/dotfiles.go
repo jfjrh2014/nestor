@@ -234,6 +234,10 @@ func (d Deployer) copy(src, dest string, t Template) Result {
 	return Result{Template: t, Status: StatusDeployed}
 }
 
+// symlinkFn is replaceable in tests so the filesystem fallback is exercised
+// without relying on host-specific permission or symlink restrictions.
+var symlinkFn = os.Symlink
+
 func (d Deployer) symlink(src, dest string, t Template) Result {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return Result{Template: t, Status: StatusError, Err: fmt.Errorf("mkdir: %w", err)}
@@ -262,32 +266,44 @@ func (d Deployer) symlink(src, dest string, t Template) Result {
 		linkTarget = renderPath
 	}
 
-	// Swap the link in without destroying the old dest first: the link is
-	// created under a temp name beside dest and renamed over it. Removing
-	// dest up front turned every later failure (unrenderable target,
-	// read-only dir, failed fallback copy) into silent data loss — the old
-	// file was already gone when the error surfaced. If the final rename
-	// fails, the old dest is still in place; only the temp link litters.
-	tmpLink := dest + ".nestor-tmp-link"
-	_ = os.Remove(tmpLink)
-	if err := os.Symlink(linkTarget, tmpLink); err != nil {
-		// Fallback: copy the content instead of linking. Symlinking fails for
-		// real on filesystems without symlink support (exFAT, some network
-		// mounts), so this is a working deployment path, not a curiosity.
-		//
-		// fallbackCopy is durable (temp+rename): on success dest already holds
-		// the new content as a fresh regular file, and on failure dest is
-		// untouched. The old os.Remove(dest) here predated the durable writer
-		// (when the fallback wrote through dest) and deleted the fresh copy
-		// while reporting StatusDeployed — probed: dest gone after a "deployed"
-		// fallback. No removal, no second error branch.
+	fallback := func(linkErr error) Result {
 		if fallbackErr := fallbackCopy(linkTarget, dest); fallbackErr != nil {
-			return Result{Template: t, Status: StatusError, Err: fmt.Errorf("symlink: %w (fallback: %v)", err, fallbackErr)}
+			return Result{Template: t, Status: StatusError, Err: fmt.Errorf("symlink: %w (fallback: %v)", linkErr, fallbackErr)}
 		}
 		return Result{Template: t, Status: StatusDeployed}
 	}
+
+	// Reserve a unique sibling name. The former fixed dest+suffix path was
+	// removed before linking; if that path belonged to the user, a successful
+	// deploy silently deleted their file. The placeholder is ours, so it is
+	// safe to remove before creating the temporary symlink.
+	placeholder, err := os.CreateTemp(filepath.Dir(dest), "."+filepath.Base(dest)+".nestor-tmp-link-*")
+	if err != nil {
+		return fallback(err)
+	}
+	tmpLink := placeholder.Name()
+	if err := placeholder.Close(); err != nil {
+		cleanupErr := os.Remove(tmpLink)
+		if cleanupErr != nil && !os.IsNotExist(cleanupErr) {
+			err = fmt.Errorf("%w (cleanup: %v)", err, cleanupErr)
+		}
+		return Result{Template: t, Status: StatusError, Err: fmt.Errorf("close symlink placeholder: %w", err)}
+	}
+	if err := os.Remove(tmpLink); err != nil {
+		return fallback(fmt.Errorf("remove placeholder: %w", err))
+	}
+	if err := symlinkFn(linkTarget, tmpLink); err != nil {
+		return fallback(err)
+	}
+
+	// Swap the link in without destroying the old dest first. If rename fails,
+	// the old dest is still in place and only our unique temporary link is
+	// removed.
 	if err := os.Rename(tmpLink, dest); err != nil {
-		os.Remove(tmpLink)
+		cleanupErr := os.Remove(tmpLink)
+		if cleanupErr != nil && !os.IsNotExist(cleanupErr) {
+			err = fmt.Errorf("%w (cleanup temp link: %v)", err, cleanupErr)
+		}
 		return Result{Template: t, Status: StatusError, Err: fmt.Errorf("rename %q over %q: %w", tmpLink, dest, err)}
 	}
 
