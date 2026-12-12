@@ -151,7 +151,10 @@ func addDotfile(name, profileName string, out io.Writer) error {
 		}
 		absPath = resolved
 	} else if !filepath.IsAbs(name) {
-		absPath, _ = filepath.Abs(name)
+		absPath, err = addDotfileAbs(name)
+		if err != nil {
+			return fmt.Errorf("add dotfile: resolve source path %q: %w", name, err)
+		}
 	}
 
 	// The source file must exist: add records src: <base>.tmpl in the config,
@@ -417,6 +420,10 @@ var promptInjectHome = func() string {
 // refuses every tilde form against an empty home, which is the fix's
 // contract — never re-root a tilde dest at a guessed location.
 var addDotfileHome = promptInjectHome
+
+// addDotfileAbs resolves a relative source against the process working
+// directory. Tests replace it to exercise resolution failures deterministically.
+var addDotfileAbs = filepath.Abs
 
 // portableDest returns the dest to record for a dotfile the user named as
 // name, which resolved to absPath. A tilde spelling is kept as typed. Any

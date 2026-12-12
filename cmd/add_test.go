@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1773,4 +1774,83 @@ func TestAddDotfileTildeDestKeptAsTyped(t *testing.T) {
 	if len(cfg.Dotfiles.Templates) != 1 || cfg.Dotfiles.Templates[0].Dest != "~/./.zshrc" {
 		t.Errorf("templates = %+v, want dest kept as ~/./.zshrc", cfg.Dotfiles.Templates)
 	}
+}
+
+// TestAddDotfileRefusesPathResolutionFailure pins the add boundary: if a
+// relative source cannot be made absolute, add must abort before it copies a
+// template or records a cwd-dependent destination.
+func TestAddDotfileRefusesPathResolutionFailure(t *testing.T) {
+	withHomeCwd := func(t *testing.T, home string) {
+		t.Helper()
+		oldWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chdir(oldWD); err != nil {
+				t.Errorf("restore working directory: %v", err)
+			}
+		})
+		if err := os.Chdir(home); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("resolution failure refuses without side effects", func(t *testing.T) {
+		home, cfgPath := setupAddKindTest(t)
+		if err := os.WriteFile(filepath.Join(home, "settings"), []byte("set number\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		withHomeCwd(t, home)
+
+		before, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldAbs := addDotfileAbs
+		addDotfileAbs = func(string) (string, error) {
+			return "", errors.New("working directory is unavailable")
+		}
+		t.Cleanup(func() { addDotfileAbs = oldAbs })
+
+		var out bytes.Buffer
+		err = addDotfile("settings", "", &out)
+		if err == nil || !strings.Contains(err.Error(), "resolve source path") {
+			t.Fatalf("addDotfile error = %v, want path-resolution refusal", err)
+		}
+		after, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("config changed after path-resolution refusal:\n%s", after)
+		}
+		if _, err := os.Stat(filepath.Join(home, "dotfiles")); !os.IsNotExist(err) {
+			t.Errorf("dotfiles source dir exists after refusal (stat err %v)", err)
+		}
+	})
+
+	t.Run("normal relative source remains portable", func(t *testing.T) {
+		home, cfgPath := setupAddKindTest(t)
+		if err := os.WriteFile(filepath.Join(home, "settings"), []byte("set number\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		withHomeCwd(t, home)
+
+		var out bytes.Buffer
+		if err := addDotfile("settings", "", &out); err != nil {
+			t.Fatalf("addDotfile: %v", err)
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Dotfiles.Templates) != 1 || cfg.Dotfiles.Templates[0].Dest != "~/settings" {
+			t.Fatalf("templates = %+v, want one portable ~/settings dest", cfg.Dotfiles.Templates)
+		}
+		captured, err := os.ReadFile(filepath.Join(home, "dotfiles", cfg.Dotfiles.Templates[0].Src))
+		if err != nil || string(captured) != "set number\n" {
+			t.Errorf("captured source = %q, %v; want original bytes", captured, err)
+		}
+	})
 }
