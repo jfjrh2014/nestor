@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -327,4 +328,60 @@ func TestEditCreatesTemplateParsesAfterWrite(t *testing.T) {
 	if string(again) != "# hand edits\n" {
 		t.Errorf("second runEdit clobbered working copy: got %q", again)
 	}
+}
+
+func TestOpenEditorParsesCommandAndArgs(t *testing.T) {
+	if os.Getenv("NESTOR_EDITOR_HELPER") == "1" {
+		separator := -1
+		for i, arg := range os.Args {
+			if arg == "--" {
+				separator = i
+				break
+			}
+		}
+		if separator < 0 {
+			t.Fatal("editor helper did not receive argument separator")
+		}
+		if err := os.WriteFile(os.Getenv("NESTOR_EDITOR_ARGS_PATH"), []byte(strings.Join(os.Args[separator+1:], "\x00")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsPath := filepath.Join(dir, "editor-args")
+	t.Setenv("NESTOR_EDITOR_HELPER", "1")
+	t.Setenv("NESTOR_EDITOR_ARGS_PATH", argsPath)
+	t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestOpenEditorParsesCommandAndArgs -- "--wait for save"`)
+
+	target := filepath.Join(dir, "template with spaces.tmpl")
+	if err := openEditor(target); err != nil {
+		t.Fatalf("openEditor with quoted executable and flag: %v", err)
+	}
+	got, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatalf("read editor arguments: %v", err)
+	}
+	want := "--wait for save\x00" + target
+	if string(got) != want {
+		t.Fatalf("editor arguments = %q, want %q", got, want)
+	}
+
+	t.Run("malformed quotes refuse before starting editor", func(t *testing.T) {
+		malformedArgsPath := filepath.Join(dir, "malformed-editor-args")
+		t.Setenv("NESTOR_EDITOR_ARGS_PATH", malformedArgsPath)
+		t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestOpenEditorParsesCommandAndArgs -- "unterminated`)
+
+		err := openEditor(target)
+		if err == nil || !strings.Contains(err.Error(), "unterminated quote") {
+			t.Fatalf("openEditor error = %v, want an unterminated-quote error", err)
+		}
+		if _, err := os.Lstat(malformedArgsPath); !os.IsNotExist(err) {
+			t.Errorf("malformed editor command started a process: %v", err)
+		}
+	})
 }

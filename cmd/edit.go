@@ -153,7 +153,15 @@ func openEditor(path string) error {
 		editor = "vi"
 	}
 
-	cmd := exec.Command(editor, path)
+	parts, err := splitEditorCommand(editor)
+	if err != nil {
+		return fmt.Errorf("editor command: %w", err)
+	}
+	if len(parts) == 0 || parts[0] == "" {
+		return fmt.Errorf("editor command is empty")
+	}
+
+	cmd := exec.Command(parts[0], append(parts[1:], path)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -162,4 +170,77 @@ func openEditor(path string) error {
 		return fmt.Errorf("editor (%s): %w", editor, err)
 	}
 	return nil
+}
+
+// splitEditorCommand parses the executable and arguments from EDITOR or
+// VISUAL without invoking a shell. Quotes group spaces, and backslashes escape
+// the next character outside single quotes.
+func splitEditorCommand(command string) ([]string, error) {
+	var (
+		args    []string
+		word    strings.Builder
+		quote   rune
+		started bool
+	)
+	flush := func() {
+		if started {
+			args = append(args, word.String())
+			word.Reset()
+			started = false
+		}
+	}
+
+	runes := []rune(command)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote == '\'' {
+			if r == '\'' {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+			started = true
+			continue
+		}
+		if quote == '"' {
+			switch r {
+			case '"':
+				quote = 0
+			case '\\':
+				if i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\') {
+					i++
+					word.WriteRune(runes[i])
+				} else {
+					word.WriteRune(r)
+				}
+			default:
+				word.WriteRune(r)
+			}
+			started = true
+			continue
+		}
+
+		switch {
+		case r == '\'' || r == '"':
+			quote = r
+			started = true
+		case r == '\\':
+			if i+1 >= len(runes) {
+				return nil, fmt.Errorf("trailing escape")
+			}
+			i++
+			word.WriteRune(runes[i])
+			started = true
+		case strings.ContainsRune(" \t\r\n", r):
+			flush()
+		default:
+			word.WriteRune(r)
+			started = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated quote")
+	}
+	flush()
+	return args, nil
 }
