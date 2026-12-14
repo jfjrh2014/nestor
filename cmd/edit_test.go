@@ -385,3 +385,42 @@ func TestOpenEditorParsesCommandAndArgs(t *testing.T) {
 		}
 	})
 }
+
+func TestEditMalformedEditorRefusesWithoutCreatingTemplate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", `"unterminated`)
+	t.Setenv("VISUAL", "")
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	err = runEdit("broken.tmpl", &buf)
+	if err == nil || !strings.Contains(err.Error(), "unterminated quote") {
+		t.Fatalf("runEdit error = %v, want an unterminated-quote refusal", err)
+	}
+	if _, err := os.Lstat(srcDir); !os.IsNotExist(err) {
+		t.Errorf("malformed editor command created source dir: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(srcDir, "broken.tmpl")); !os.IsNotExist(err) {
+		t.Errorf("malformed editor command left a starter template: %v", err)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("config changed after editor-command refusal:\n%s", after)
+	}
+}

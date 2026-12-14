@@ -49,6 +49,10 @@ func runEdit(name string, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("edit: %w", err)
 	}
+	editor, parts, err := parseEditorCommand()
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(srcDir, 0o755); err != nil {
 		return fmt.Errorf("create source dir: %w", err)
 	}
@@ -65,7 +69,7 @@ func runEdit(name string, w io.Writer) error {
 		isNew = true
 	}
 
-	if err := openEditor(srcPath); err != nil {
+	if err := runEditor(editor, parts, srcPath); err != nil {
 		return err
 	}
 
@@ -145,6 +149,14 @@ func rejectEditPathSymlinks(source, path string) error {
 }
 
 func openEditor(path string) error {
+	editor, parts, err := parseEditorCommand()
+	if err != nil {
+		return err
+	}
+	return runEditor(editor, parts, path)
+}
+
+func parseEditorCommand() (string, []string, error) {
 	editor := os.Getenv("EDITOR")
 	if editor == "" {
 		editor = os.Getenv("VISUAL")
@@ -155,12 +167,15 @@ func openEditor(path string) error {
 
 	parts, err := splitEditorCommand(editor)
 	if err != nil {
-		return fmt.Errorf("editor command: %w", err)
+		return "", nil, fmt.Errorf("editor command: %w", err)
 	}
 	if len(parts) == 0 || parts[0] == "" {
-		return fmt.Errorf("editor command is empty")
+		return "", nil, fmt.Errorf("editor command is empty")
 	}
+	return editor, parts, nil
+}
 
+func runEditor(editor string, parts []string, path string) error {
 	cmd := exec.Command(parts[0], append(parts[1:], path)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
