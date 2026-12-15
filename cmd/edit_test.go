@@ -424,3 +424,61 @@ func TestEditMalformedEditorRefusesWithoutCreatingTemplate(t *testing.T) {
 		t.Errorf("config changed after editor-command refusal:\n%s", after)
 	}
 }
+
+func TestEditRefusesDirectoryTargetWithoutLaunchingEditor(t *testing.T) {
+	if os.Getenv("NESTOR_EDIT_DIRECTORY_HELPER") == "1" {
+		marker := os.Getenv("NESTOR_EDIT_DIRECTORY_MARKER")
+		if err := os.WriteFile(marker, []byte("editor started"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	targetDir := filepath.Join(srcDir, "nested", "directory.tmpl")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "editor-started")
+	t.Setenv("NESTOR_EDIT_DIRECTORY_HELPER", "1")
+	t.Setenv("NESTOR_EDIT_DIRECTORY_MARKER", marker)
+	t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestEditRefusesDirectoryTargetWithoutLaunchingEditor --`)
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	err = runEdit(filepath.Join("nested", "directory.tmpl"), &buf)
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("runEdit error = %v, want a not-regular-file refusal", err)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Errorf("editor was launched for a directory target: %v", err)
+	}
+	if entries, err := os.ReadDir(targetDir); err != nil || len(entries) != 0 {
+		t.Errorf("directory target changed: entries=%v err=%v", entries, err)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("config changed after directory-target refusal:\n%s", after)
+	}
+}

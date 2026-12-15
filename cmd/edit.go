@@ -60,13 +60,19 @@ func runEdit(name string, w io.Writer) error {
 		return fmt.Errorf("edit: %w", err)
 	}
 
-	// Create empty file if it doesn't exist so the editor has something to open.
+	// Create an empty file if it doesn't exist so the editor has something to open.
 	isNew := false
-	if _, err := os.Stat(srcPath); os.IsNotExist(err) {
+	info, err := os.Lstat(srcPath)
+	switch {
+	case os.IsNotExist(err):
 		if err := fsutil.WriteFileSync(srcPath, []byte{}, 0o644); err != nil {
 			return fmt.Errorf("create template: %w", err)
 		}
 		isNew = true
+	case err != nil:
+		return fmt.Errorf("inspect template: %w", err)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("edit: template %q is not a regular file", srcPath)
 	}
 
 	if err := runEditor(editor, parts, srcPath); err != nil {
