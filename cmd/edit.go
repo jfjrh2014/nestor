@@ -90,7 +90,7 @@ func runEdit(name string, w io.Writer) error {
 		data, err := dotfiles.Render(srcPath)
 		if err != nil {
 			fmt.Fprintf(w, "nestor: render error: %v\n", err)
-			fmt.Fprintln(w, "(template saved, but has syntax errors — fix and re-run)")
+			fmt.Fprintln(w, "(template saved, but preview failed; fix the reported issue and re-run)")
 			return nil
 		}
 		fmt.Fprintln(w, string(data))

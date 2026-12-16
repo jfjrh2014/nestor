@@ -226,8 +226,11 @@ func TestEditRenderErrorReported(t *testing.T) {
 	if !strings.Contains(out, "render error") {
 		t.Errorf("expected render error message in output, got:\n%s", out)
 	}
-	if !strings.Contains(out, "syntax errors") {
-		t.Errorf("expected syntax errors hint in output, got:\n%s", out)
+	if !strings.Contains(out, "preview failed") {
+		t.Errorf("expected a generic preview-failure hint, got:\n%s", out)
+	}
+	if strings.Contains(out, "syntax errors") {
+		t.Errorf("syntax error should use the generic preview-failure hint, got:\n%s", out)
 	}
 }
 
@@ -422,6 +425,54 @@ func TestEditMalformedEditorRefusesWithoutCreatingTemplate(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Errorf("config changed after editor-command refusal:\n%s", after)
+	}
+}
+
+func TestEditExecutionErrorNotMisreportedAsSyntaxError(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// This is valid Go-template syntax, but edit has no data source for .name.
+	content := "name = {{.name}}\n"
+	tmplPath := filepath.Join(srcDir, "missing-data.tmpl")
+	if err := os.WriteFile(tmplPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	if err := runEdit("missing-data.tmpl", &buf); err != nil {
+		t.Fatalf("runEdit: %v", err)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "no entry for key") {
+		t.Fatalf("expected a render-time missing-data error, got:\n%s", out)
+	}
+	if !strings.Contains(out, "preview failed") {
+		t.Errorf("expected a generic preview-failure hint, got:\n%s", out)
+	}
+	if strings.Contains(out, "syntax errors") {
+		t.Errorf("valid template was mislabeled as a syntax error:\n%s", out)
+	}
+	got, err := os.ReadFile(tmplPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte(content)) {
+		t.Errorf("edit changed the template after preview failed: got %q", got)
 	}
 }
 
