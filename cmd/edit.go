@@ -53,6 +53,9 @@ func runEdit(name string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if _, err := exec.LookPath(parts[0]); err != nil {
+		return fmt.Errorf("editor (%s): %w", editor, err)
+	}
 	if err := os.MkdirAll(srcDir, 0o755); err != nil {
 		return fmt.Errorf("create source dir: %w", err)
 	}

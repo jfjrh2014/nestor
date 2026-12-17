@@ -533,3 +533,43 @@ func TestEditRefusesDirectoryTargetWithoutLaunchingEditor(t *testing.T) {
 		t.Errorf("config changed after directory-target refusal:\n%s", after)
 	}
 }
+
+func TestEditMissingEditorRefusesWithoutCreatingTemplate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingEditor := filepath.Join(dir, "missing-editor")
+	t.Setenv("EDITOR", missingEditor)
+	t.Setenv("VISUAL", "")
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	err = runEdit("new.tmpl", &buf)
+	if err == nil || !strings.Contains(err.Error(), missingEditor) {
+		t.Fatalf("runEdit error = %v, want an error naming missing editor %q", err, missingEditor)
+	}
+	if _, err := os.Lstat(srcDir); !os.IsNotExist(err) {
+		t.Errorf("missing editor created source directory: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(srcDir, "new.tmpl")); !os.IsNotExist(err) {
+		t.Errorf("missing editor left a starter template: %v", err)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("config changed after missing-editor refusal:\n%s", after)
+	}
+}
