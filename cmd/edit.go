@@ -49,6 +49,9 @@ func runEdit(name string, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("edit: %w", err)
 	}
+	if isLiveConfigPath(srcPath, "") {
+		return fmt.Errorf("edit: template path %q is the live config file; refusing to edit it", srcPath)
+	}
 	editor, parts, err := parseEditorCommand()
 	if err != nil {
 		return err

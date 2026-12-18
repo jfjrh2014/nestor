@@ -573,3 +573,88 @@ func TestEditMissingEditorRefusesWithoutCreatingTemplate(t *testing.T) {
 		t.Errorf("config changed after missing-editor refusal:\n%s", after)
 	}
 }
+
+func TestEditRefusesLiveConfigTarget(t *testing.T) {
+	if os.Getenv("NESTOR_EDIT_CONFIG_HELPER") == "1" {
+		separator := -1
+		for i, arg := range os.Args {
+			if arg == "--" {
+				separator = i
+				break
+			}
+		}
+		if separator < 0 || separator+1 >= len(os.Args) {
+			t.Fatal("editor helper did not receive target path")
+		}
+		if err := os.WriteFile(os.Getenv("NESTOR_EDIT_CONFIG_MARKER"), []byte("editor started"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Args[separator+1], []byte("corrupted config\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	cfg := "version: 1\ndotfiles:\n  source: " + dir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "editor-started")
+	t.Setenv("NESTOR_EDIT_CONFIG_HELPER", "1")
+	t.Setenv("NESTOR_EDIT_CONFIG_MARKER", marker)
+	t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestEditRefusesLiveConfigTarget --`)
+
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	err = runEdit("nestor.yml", &buf)
+	if err == nil || !strings.Contains(err.Error(), "live config") {
+		t.Errorf("runEdit error = %v, want a live-config refusal", err)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Errorf("editor ran for the live config target: %v", err)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("live config changed after refusal:\n%s", after)
+	}
+	// Restore the fixture if the regression made the config invalid so the
+	// ordinary-template control still proves the unaffected path works.
+	if err := os.WriteFile(cfgPath, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Editing an ordinary template in the same source directory remains allowed.
+	safePath := filepath.Join(dir, "safe.tmpl")
+	safeContent := []byte("# safe template\n")
+	if err := os.WriteFile(safePath, safeContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+	if err := runEdit("safe.tmpl", &buf); err != nil {
+		t.Fatalf("runEdit safe template: %v", err)
+	}
+	safeAfter, err := os.ReadFile(safePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(safeContent, safeAfter) {
+		t.Errorf("ordinary template changed unexpectedly: %q", safeAfter)
+	}
+}
