@@ -535,8 +535,9 @@ func collidesWithInjectTarget(dest string, targets []string, home string) (bool,
 // isLiveConfigPath reports whether dest refers to this nestor's live config
 // file: the XDG location (pathutil.IsSelfInject) or wherever --config points.
 // Both expanded and absolute forms are compared so a relative dest typed at
-// a prompt still collides. Shared by the add-dotfile and add-secret prompts
-// (session #113).
+// a prompt still collides. Existing paths are also compared by file identity
+// after expanding supported ~/... spellings, so a hard-link alias cannot
+// bypass the guard. Shared by the add-dotfile and add-secret prompts (session #113).
 func isLiveConfigPath(dest, home string) bool {
 	if pathutil.IsSelfInject(dest, home) {
 		return true
@@ -545,6 +546,11 @@ func isLiveConfigPath(dest, home string) bool {
 		if pathutil.CanonicalDest(dest, home) == pathutil.CanonicalDest(live, home) {
 			return true
 		}
+		destStatPath := pathutil.ExpandHome(dest, home)
+		liveStatPath := pathutil.ExpandHome(live, home)
+		destInfo, destErr := os.Stat(destStatPath)
+		liveInfo, liveErr := os.Stat(liveStatPath)
+		return destErr == nil && liveErr == nil && os.SameFile(destInfo, liveInfo)
 	}
 	return false
 }

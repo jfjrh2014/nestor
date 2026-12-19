@@ -658,3 +658,123 @@ func TestEditRefusesLiveConfigTarget(t *testing.T) {
 		t.Errorf("ordinary template changed unexpectedly: %q", safeAfter)
 	}
 }
+
+func TestEditRefusesHardLinkToLiveConfig(t *testing.T) {
+	if os.Getenv("NESTOR_EDIT_HARDLINK_HELPER") == "1" {
+		separator := -1
+		for i, arg := range os.Args {
+			if arg == "--" {
+				separator = i
+				break
+			}
+		}
+		if separator < 0 || separator+1 >= len(os.Args) {
+			t.Fatal("editor helper did not receive target path")
+		}
+		if err := os.WriteFile(os.Getenv("NESTOR_EDIT_HARDLINK_MARKER"), []byte("editor started"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Args[separator+1], []byte("corrupted config\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alias := filepath.Join(srcDir, "live-config.tmpl")
+	if err := os.Link(cfgPath, alias); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	configInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasInfo, err := os.Stat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(configInfo, aliasInfo) {
+		t.Fatal("fixture paths are not hard links to the same file")
+	}
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	// addDotfile records in-home destinations as ~/...; the identity guard
+	// must expand that spelling before asking the filesystem about the inode.
+	tildeAlias := filepath.Join("~", "dotfiles", filepath.Base(alias))
+	if !isLiveConfigPath(tildeAlias, dir) {
+		t.Errorf("isLiveConfigPath(%q) missed a hard-link alias", tildeAlias)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "editor-started")
+	t.Setenv("NESTOR_EDIT_HARDLINK_HELPER", "1")
+	t.Setenv("NESTOR_EDIT_HARDLINK_MARKER", marker)
+	t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestEditRefusesHardLinkToLiveConfig --`)
+
+	var buf bytes.Buffer
+	err = runEdit(filepath.Base(alias), &buf)
+	if err == nil || !strings.Contains(err.Error(), "live config") {
+		t.Errorf("runEdit error = %v, want a live-config refusal", err)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Errorf("editor ran for a hard link to the live config: %v", err)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("live config changed after hard-link refusal: %q", after)
+	}
+	aliasAfter, err := os.ReadFile(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, aliasAfter) {
+		t.Errorf("hard-link alias changed after refusal: %q", aliasAfter)
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(alias) {
+		t.Errorf("refusal left unexpected source-dir entries: %v", entries)
+	}
+
+	// An ordinary template in the same source dir remains editable.
+	safePath := filepath.Join(srcDir, "safe.tmpl")
+	safeContent := []byte("# safe template\n")
+	if err := os.WriteFile(safePath, safeContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+	if err := runEdit("safe.tmpl", &buf); err != nil {
+		t.Fatalf("runEdit safe template: %v", err)
+	}
+	safeAfter, err := os.ReadFile(safePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(safeContent, safeAfter) {
+		t.Errorf("ordinary template changed unexpectedly: %q", safeAfter)
+	}
+}
