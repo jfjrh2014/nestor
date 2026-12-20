@@ -85,6 +85,20 @@ func runEdit(name string, w io.Writer) error {
 		return err
 	}
 
+	// The editor can replace its target while it runs. Re-check the path before
+	// previewing so an editor-created symlink cannot make Render read outside
+	// the configured source directory.
+	if err := rejectEditPathSymlinks(srcDir, srcPath); err != nil {
+		return fmt.Errorf("edit: %w", err)
+	}
+	info, err = os.Lstat(srcPath)
+	if err != nil {
+		return fmt.Errorf("inspect edited template: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("edit: template %q is not a regular file", srcPath)
+	}
+
 	if isNew {
 		fmt.Fprintf(w, "nestor: created %s\n", srcPath)
 		fmt.Fprintln(w, "       add it to dotfiles.templates in nestor.yml to deploy it")

@@ -778,3 +778,99 @@ func TestEditRefusesHardLinkToLiveConfig(t *testing.T) {
 		t.Errorf("ordinary template changed unexpectedly: %q", safeAfter)
 	}
 }
+
+func TestEditRefusesSymlinkCreatedByEditorBeforePreview(t *testing.T) {
+	if os.Getenv("NESTOR_EDIT_SYMLINK_HELPER") == "1" {
+		separator := -1
+		for i, arg := range os.Args {
+			if arg == "--" {
+				separator = i
+				break
+			}
+		}
+		if separator < 0 || separator+1 >= len(os.Args) {
+			t.Fatal("editor helper did not receive target path")
+		}
+		target := os.Args[separator+1]
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(os.Getenv("NESTOR_EDIT_SYMLINK_SOURCE"), target); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "version: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeConfig, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsidePath := filepath.Join(dir, "outside.tmpl")
+	outsideContent := []byte("outside preview sentinel\n")
+	if err := os.WriteFile(outsidePath, outsideContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NESTOR_EDIT_SYMLINK_HELPER", "1")
+	t.Setenv("NESTOR_EDIT_SYMLINK_SOURCE", outsidePath)
+	t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestEditRefusesSymlinkCreatedByEditorBeforePreview --`)
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	err = runEdit("leak.tmpl", &buf)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("runEdit error = %v, want refusal after editor creates a symlink", err)
+	}
+	if strings.Contains(buf.String(), string(outsideContent)) || strings.Contains(buf.String(), "--- preview") {
+		t.Errorf("preview exposed content reached through editor-created symlink: %q", buf.String())
+	}
+	target := filepath.Join(srcDir, "leak.tmpl")
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("editor-created symlink should remain un-followed for inspection: info=%v err=%v", info, err)
+	}
+	afterOutside, err := os.ReadFile(outsidePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterOutside, outsideContent) {
+		t.Errorf("outside file changed: got %q", afterOutside)
+	}
+	afterConfig, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afterConfig, beforeConfig) {
+		t.Errorf("config changed after refusal: %q", afterConfig)
+	}
+
+	// An ordinary template still edits and previews normally.
+	safePath := filepath.Join(srcDir, "safe.tmpl")
+	if err := os.WriteFile(safePath, []byte("safe preview\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+	buf.Reset()
+	if err := runEdit("safe.tmpl", &buf); err != nil {
+		t.Fatalf("runEdit safe template: %v", err)
+	}
+	if !strings.Contains(buf.String(), "safe preview") {
+		t.Errorf("ordinary template did not preview: %q", buf.String())
+	}
+}
