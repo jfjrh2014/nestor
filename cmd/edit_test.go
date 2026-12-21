@@ -874,3 +874,105 @@ func TestEditRefusesSymlinkCreatedByEditorBeforePreview(t *testing.T) {
 		t.Errorf("ordinary template did not preview: %q", buf.String())
 	}
 }
+
+func TestEditRefusesHardLinkCreatedByEditorBeforePreview(t *testing.T) {
+	if os.Getenv("NESTOR_EDIT_HARDLINK_AFTER_HELPER") == "1" {
+		separator := -1
+		for i, arg := range os.Args {
+			if arg == "--" {
+				separator = i
+				break
+			}
+		}
+		if separator < 0 || separator+1 >= len(os.Args) {
+			t.Fatal("editor helper did not receive target path")
+		}
+		target := os.Args[separator+1]
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(os.Getenv("NESTOR_EDIT_HARDLINK_AFTER_CONFIG"), target); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	srcDir := filepath.Join(dir, "dotfiles")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "# LIVE_CONFIG_SENTINEL\nversion: 1\ndotfiles:\n  source: " + srcDir + "\n  strategy: copy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeConfig, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probeLink := filepath.Join(dir, "hard-link-probe")
+	if err := os.Link(cfgPath, probeLink); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if err := os.Remove(probeLink); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(srcDir, "leak.tmpl")
+	if err := os.WriteFile(target, []byte("ordinary starter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NESTOR_EDIT_HARDLINK_AFTER_HELPER", "1")
+	t.Setenv("NESTOR_EDIT_HARDLINK_AFTER_CONFIG", cfgPath)
+	t.Setenv("EDITOR", strconv.Quote(exe)+` -test.run=TestEditRefusesHardLinkCreatedByEditorBeforePreview --`)
+	origCfgFile := cfgFile
+	cfgFile = cfgPath
+	t.Cleanup(func() { cfgFile = origCfgFile })
+
+	var buf bytes.Buffer
+	err = runEdit("leak.tmpl", &buf)
+	if err == nil || !strings.Contains(err.Error(), "live config") {
+		t.Fatalf("runEdit error = %v, want a post-editor live-config refusal", err)
+	}
+	if strings.Contains(buf.String(), "LIVE_CONFIG_SENTINEL") || strings.Contains(buf.String(), "--- preview") {
+		t.Errorf("preview exposed the live config through the editor-created hard link: %q", buf.String())
+	}
+	afterConfig, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeConfig, afterConfig) {
+		t.Errorf("live config changed after refusal: %q", afterConfig)
+	}
+	configInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(configInfo, aliasInfo) {
+		t.Fatal("editor helper did not leave a hard link to the live config")
+	}
+
+	// Ordinary templates remain editable and previewable.
+	safePath := filepath.Join(srcDir, "safe.tmpl")
+	if err := os.WriteFile(safePath, []byte("safe preview\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", "true")
+	buf.Reset()
+	if err := runEdit("safe.tmpl", &buf); err != nil {
+		t.Fatalf("runEdit safe template: %v", err)
+	}
+	if !strings.Contains(buf.String(), "safe preview") {
+		t.Errorf("ordinary template did not preview: %q", buf.String())
+	}
+}

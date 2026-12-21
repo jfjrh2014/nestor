@@ -91,6 +91,11 @@ func runEdit(name string, w io.Writer) error {
 	if err := rejectEditPathSymlinks(srcDir, srcPath); err != nil {
 		return fmt.Errorf("edit: %w", err)
 	}
+	// The editor can replace a regular file with a hard link to the live config.
+	// Re-check file identity before previewing, as with the symlink guard above.
+	if isLiveConfigPath(srcPath, "") {
+		return fmt.Errorf("edit: editor replaced template with the live config file %q; refusing to preview it", srcPath)
+	}
 	info, err = os.Lstat(srcPath)
 	if err != nil {
 		return fmt.Errorf("inspect edited template: %w", err)
