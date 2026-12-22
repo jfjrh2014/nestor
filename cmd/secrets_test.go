@@ -529,3 +529,41 @@ secrets:
 		t.Errorf("expected exactly one will-be-created line:\n%s", body)
 	}
 }
+
+func TestSecretsCheckStatTargetErrorIsIssue(t *testing.T) {
+	t.Setenv("NESTOR_STAT_ERROR_KEY", "present")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	blocker := filepath.Join(dir, "not-a-directory")
+	writeFile(t, blocker, "blocking file")
+	badTarget := filepath.Join(blocker, "secret.conf")
+	missingTarget := filepath.Join(dir, "absent.conf")
+	writeFile(t, cfgPath, `version: 1
+secrets:
+  provider: env
+  mappings:
+    - key: NESTOR_STAT_ERROR_KEY
+      inject:
+        `+badTarget+`: "token={{.NESTOR_STAT_ERROR_KEY}}"
+        `+missingTarget+`: "token={{.NESTOR_STAT_ERROR_KEY}}"
+`)
+
+	out := &bytes.Buffer{}
+	code := runSecretsCheckForTest(t, cfgPath, out)
+	if code != 0 {
+		t.Fatalf("expected diagnostic output without a command error, got %d: %s", code, out.String())
+	}
+	body := out.String()
+	if !strings.Contains(body, badTarget+": cannot inspect target") {
+		t.Errorf("non-NotExist stat failure was not reported as an issue:\n%s", body)
+	}
+	if strings.Contains(body, badTarget+" (will be created)") {
+		t.Errorf("uninspectable target was misreported as absent:\n%s", body)
+	}
+	if !strings.Contains(body, missingTarget+" (will be created)") {
+		t.Errorf("genuinely absent target lost its creation hint:\n%s", body)
+	}
+	if !strings.Contains(body, "issue(s) found") {
+		t.Errorf("target inspection failure did not affect the diagnosis:\n%s", body)
+	}
+}

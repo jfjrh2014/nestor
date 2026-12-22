@@ -268,8 +268,11 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 			// as present instead of "will be created".
 			if _, statErr := os.Stat(pathutil.ExpandHome(dest, home)); statErr == nil {
 				p.OK(dest)
-			} else {
+			} else if os.IsNotExist(statErr) {
 				p.Info(fmt.Sprintf("%s (will be created)", dest))
+			} else {
+				p.Error(fmt.Sprintf("%s: cannot inspect target: %v", dest, statErr))
+				issues++
 			}
 		}
 	}
