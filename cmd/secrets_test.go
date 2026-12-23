@@ -567,3 +567,74 @@ secrets:
 		t.Errorf("target inspection failure did not affect the diagnosis:\n%s", body)
 	}
 }
+
+// TestSecretsCheckSymlinkTargetIsIssue pins the dry-run contract: the injector
+// refuses destination symlinks, so check must not report one as ready just
+// because os.Stat follows it to an existing regular file.
+func TestSecretsCheckSymlinkTargetIsIssue(t *testing.T) {
+	t.Setenv("NESTOR_CHECK_SYMLINK_KEY", "present")
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	target := filepath.Join(dir, "target.conf")
+	link := filepath.Join(dir, "alias.conf")
+	writeFile(t, target, "user-data=keep\n")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfgPath, `version: 1
+secrets:
+  provider: env
+  mappings:
+    - key: NESTOR_CHECK_SYMLINK_KEY
+      inject:
+        `+link+`: "token={{.NESTOR_CHECK_SYMLINK_KEY}}"
+`)
+
+	before, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOut := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, checkOut); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, checkOut.String())
+	}
+	if !strings.Contains(checkOut.String(), link+": target is a symlink; injection will refuse it") {
+		t.Fatalf("check must report the injector's symlink refusal as an issue:\n%s", checkOut.String())
+	}
+	if !strings.Contains(checkOut.String(), "issue(s) found") {
+		t.Fatalf("symlink target did not affect the diagnosis:\n%s", checkOut.String())
+	}
+	if strings.Contains(checkOut.String(), link+" (will be created)") || strings.Contains(checkOut.String(), link+"\n") {
+		t.Fatalf("refused symlink was reported as ready or absent:\n%s", checkOut.String())
+	}
+
+	injectOut := &bytes.Buffer{}
+	if code := runSecretsInjectForTest(t, cfgPath, injectOut); code != 0 {
+		t.Fatalf("inject returned command error: %d\n%s", code, injectOut.String())
+	}
+	if !strings.Contains(injectOut.String(), "is a symlink; remove it before injecting") || !strings.Contains(injectOut.String(), "0 injected, 1 failed") {
+		t.Fatalf("inject should refuse the same target:\n%s", injectOut.String())
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, before) {
+		t.Fatalf("target changed despite symlink refusal: before=%q after=%q", before, got)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced: mode=%v", info.Mode())
+	}
+	gotLink, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLink != target {
+		t.Fatalf("symlink target changed: got %q want %q", gotLink, target)
+	}
+}

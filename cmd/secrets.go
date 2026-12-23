@@ -263,11 +263,17 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 	for _, m := range mappings {
 		for dest := range m.Inject {
 			totalTargets++
-			// Stat the path inject will actually write: ExpandHome here
-			// mirrors injectOne, so an existing ~/... target is reported
-			// as present instead of "will be created".
-			if _, statErr := os.Stat(pathutil.ExpandHome(dest, home)); statErr == nil {
-				p.OK(dest)
+			// Check the path injectOne actually writes. It refuses a symlink at
+			// the destination itself, so Lstat must not follow one and report it
+			// as an ordinary ready target.
+			targetPath := pathutil.ExpandHome(dest, home)
+			if info, statErr := os.Lstat(targetPath); statErr == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					p.Error(fmt.Sprintf("%s: target is a symlink; injection will refuse it", dest))
+					issues++
+				} else {
+					p.OK(dest)
+				}
 			} else if os.IsNotExist(statErr) {
 				p.Info(fmt.Sprintf("%s (will be created)", dest))
 			} else {
