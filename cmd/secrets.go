@@ -258,15 +258,23 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 
 	// Injection targets
 	p.Header("inject targets")
-	home, _ := os.UserHomeDir()
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		home = ""
+	}
 	totalTargets := 0
 	for _, m := range mappings {
 		for dest := range m.Inject {
 			totalTargets++
 			// Check the path injectOne actually writes. It refuses a symlink at
-			// the destination itself, so Lstat must not follow one and report it
-			// as an ordinary ready target.
-			targetPath := pathutil.ExpandHome(dest, home)
+			// the destination itself, and ResolveHome refuses tilde paths when
+			// the home lookup failed instead of inspecting a literal ./~/ path.
+			targetPath, resolveErr := pathutil.ResolveHome(dest, home)
+			if resolveErr != nil {
+				p.Error(fmt.Sprintf("%s: cannot resolve target: %v", dest, resolveErr))
+				issues++
+				continue
+			}
 			if info, statErr := os.Lstat(targetPath); statErr == nil {
 				if info.Mode()&os.ModeSymlink != 0 {
 					p.Error(fmt.Sprintf("%s: target is a symlink; injection will refuse it", dest))

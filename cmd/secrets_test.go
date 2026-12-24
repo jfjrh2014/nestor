@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -636,5 +637,74 @@ secrets:
 	}
 	if gotLink != target {
 		t.Fatalf("symlink target changed: got %q want %q", gotLink, target)
+	}
+}
+
+// TestSecretsCheckTildeTargetWithoutHomeIsIssue pins parity with injection:
+// check must not inspect a literal ./~/ path when tilde expansion is impossible.
+func TestSecretsCheckTildeTargetWithoutHomeIsIssue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("HOME is not the Windows home-directory variable")
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("NESTOR_HOMELESS_CHECK_KEY", "present")
+	work := t.TempDir()
+	chdirScope(t, work)
+
+	literalHome := filepath.Join(work, "~")
+	if err := os.MkdirAll(literalHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingTildeTarget := "~/.homeless-existing"
+	missingTildeTarget := "~/.homeless-missing"
+	existingDecoy := filepath.Join(literalHome, ".homeless-existing")
+	missingDecoy := filepath.Join(literalHome, ".homeless-missing")
+	before := []byte("user-data=keep\n")
+	if err := os.WriteFile(existingDecoy, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	absoluteTarget := filepath.Join(work, "absolute.conf")
+	writeFile(t, absoluteTarget, "plain-path=keep\n")
+
+	cfgPath := filepath.Join(work, "nestor.yml")
+	writeFile(t, cfgPath, `version: 1
+secrets:
+  provider: env
+  mappings:
+    - key: NESTOR_HOMELESS_CHECK_KEY
+      inject:
+        ~/.homeless-existing: "token={{.NESTOR_HOMELESS_CHECK_KEY}}"
+        ~/.homeless-missing: "token={{.NESTOR_HOMELESS_CHECK_KEY}}"
+        `+absoluteTarget+`: "token={{.NESTOR_HOMELESS_CHECK_KEY}}"
+`)
+
+	out := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, out); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, out.String())
+	}
+	body := out.String()
+	for _, dest := range []string{existingTildeTarget, missingTildeTarget} {
+		if !strings.Contains(body, dest+": cannot resolve target: cannot expand") {
+			t.Errorf("unexpandable target %q was not reported as an issue:\n%s", dest, body)
+		}
+		if strings.Contains(body, dest+" (will be created)") || strings.Contains(body, dest+"\n") {
+			t.Errorf("unexpandable target %q was reported as ready or absent:\n%s", dest, body)
+		}
+	}
+	if !strings.Contains(body, absoluteTarget) {
+		t.Errorf("absolute target should remain inspectable without HOME:\n%s", body)
+	}
+	if !strings.Contains(body, "2 issue(s) found") || strings.Contains(body, "all secrets reachable") {
+		t.Errorf("unexpandable targets must prevent a ready diagnosis:\n%s", body)
+	}
+	if !strings.Contains(body, "NESTOR_HOMELESS_CHECK_KEY reachable") {
+		t.Errorf("secret resolution should remain unaffected:\n%s", body)
+	}
+
+	if got, err := os.ReadFile(existingDecoy); err != nil || !bytes.Equal(got, before) {
+		t.Errorf("check changed literal-tilde decoy: bytes=%q err=%v", got, err)
+	}
+	if _, err := os.Lstat(missingDecoy); !os.IsNotExist(err) {
+		t.Errorf("check created a literal-tilde target: %v", err)
 	}
 }
