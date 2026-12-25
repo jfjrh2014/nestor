@@ -279,6 +279,9 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 				if info.Mode()&os.ModeSymlink != 0 {
 					p.Error(fmt.Sprintf("%s: target is a symlink; injection will refuse it", dest))
 					issues++
+				} else if info.IsDir() {
+					p.Error(fmt.Sprintf("%s: target is a directory; injection will refuse it", dest))
+					issues++
 				} else {
 					p.OK(dest)
 				}

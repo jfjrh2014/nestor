@@ -569,6 +569,60 @@ secrets:
 	}
 }
 
+// TestSecretsCheckDirectoryTargetIsIssue pins dry-run parity with injection: a
+// directory at the destination used to be reported ready by Lstat, but injectOne
+// refuses it when ReadFile returns EISDIR. A regular destination stays ready,
+// and check must not write into either target.
+func TestSecretsCheckDirectoryTargetIsIssue(t *testing.T) {
+	t.Setenv("NESTOR_CHECK_DIRECTORY_KEY", "present")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	directory := filepath.Join(dir, "target-dir")
+	if err := os.Mkdir(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regularTarget := filepath.Join(dir, "target.conf")
+	before := []byte("user-data=keep\n")
+	if err := os.WriteFile(regularTarget, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfgPath, `version: 1
+secrets:
+  provider: env
+  mappings:
+    - key: NESTOR_CHECK_DIRECTORY_KEY
+      inject:
+        `+directory+`: "token={{.NESTOR_CHECK_DIRECTORY_KEY}}"
+        `+regularTarget+`: "token={{.NESTOR_CHECK_DIRECTORY_KEY}}"
+`)
+
+	out := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, out); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, out.String())
+	}
+	body := out.String()
+	if !strings.Contains(body, directory+": target is a directory; injection will refuse it") {
+		t.Fatalf("directory target was not reported as an issue:\n%s", body)
+	}
+	if !strings.Contains(body, regularTarget) || strings.Contains(body, regularTarget+": target is a directory") {
+		t.Fatalf("regular target should remain ready:\n%s", body)
+	}
+	if !strings.Contains(body, "issue(s) found") || strings.Contains(body, "all secrets reachable") {
+		t.Fatalf("directory target did not prevent a ready diagnosis:\n%s", body)
+	}
+	got, err := os.ReadFile(regularTarget)
+	if err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("check changed regular target: bytes=%q err=%v", got, err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("check wrote into directory target: %v", entries)
+	}
+}
+
 // TestSecretsCheckSymlinkTargetIsIssue pins the dry-run contract: the injector
 // refuses destination symlinks, so check must not report one as ready just
 // because os.Stat follows it to an existing regular file.
