@@ -266,12 +266,18 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 	for _, m := range mappings {
 		for dest := range m.Inject {
 			totalTargets++
-			// Check the path injectOne actually writes. It refuses a symlink at
-			// the destination itself, and ResolveHome refuses tilde paths when
-			// the home lookup failed instead of inspecting a literal ./~/ path.
+			// Match injection's refusals before reporting a target ready:
+			// unresolvable home forms and the active config path itself.
 			targetPath, resolveErr := pathutil.ResolveHome(dest, home)
 			if resolveErr != nil {
 				p.Error(fmt.Sprintf("%s: cannot resolve target: %v", dest, resolveErr))
+				issues++
+				continue
+			}
+			isConfigTarget := pathutil.IsSelfInject(dest, home) ||
+				(path != "" && pathutil.CanonicalDest(targetPath, home) == pathutil.CanonicalDest(path, home))
+			if isConfigTarget {
+				p.Error(fmt.Sprintf("%s: target is nestor's own config file; injection will refuse it", dest))
 				issues++
 				continue
 			}

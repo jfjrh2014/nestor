@@ -694,6 +694,58 @@ secrets:
 	}
 }
 
+// TestSecretsCheckCustomConfigSelfInjectTargetIsIssue pins dry-run parity for
+// a non-XDG config path: validation only knows the XDG config location, while
+// the live injector also refuses its active --config file.
+func TestSecretsCheckCustomConfigSelfInjectTargetIsIssue(t *testing.T) {
+	const key = "NESTOR_CHECK_LIVE_CONFIG_KEY"
+	t.Setenv(key, "present")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cfgPath := filepath.Join(home, "custom.yml")
+	original := "version: 1\nsecrets:\n  provider: env\n  mappings:\n    - key: " + key + "\n      inject:\n        " + cfgPath + ": \"token={{." + key + "}}\"\n"
+	writeFile(t, cfgPath, original)
+
+	out := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, out); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, out.String())
+	}
+	body := out.String()
+	want := cfgPath + ": target is nestor's own config file; injection will refuse it"
+	if !strings.Contains(body, want) {
+		t.Fatalf("custom config target was not reported as an injector refusal:\n%s", body)
+	}
+	if !strings.Contains(body, "1 issue(s) found") || strings.Contains(body, "all secrets reachable") {
+		t.Fatalf("self-inject target must prevent a ready diagnosis:\n%s", body)
+	}
+	if strings.Contains(body, cfgPath+" (will be created)") {
+		t.Fatalf("existing config target was reported absent:\n%s", body)
+	}
+	if got, err := os.ReadFile(cfgPath); err != nil || string(got) != original {
+		t.Fatalf("dry run changed config: bytes=%q err=%v", got, err)
+	}
+
+	// A separate ordinary target is still a valid control and stays untouched.
+	control := filepath.Join(home, "target.conf")
+	before := []byte("user-data=keep\n")
+	if err := os.WriteFile(control, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	controlConfig := filepath.Join(home, "control.yml")
+	writeFile(t, controlConfig, "version: 1\nsecrets:\n  provider: env\n  mappings:\n    - key: "+key+"\n      inject:\n        "+control+": \"token={{."+key+"}}\"\n")
+	controlOut := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, controlConfig, controlOut); code != 0 {
+		t.Fatalf("control check returned command error: %d\n%s", code, controlOut.String())
+	}
+	if !strings.Contains(controlOut.String(), control) || !strings.Contains(controlOut.String(), "all secrets reachable") || strings.Contains(controlOut.String(), "issue(s) found") {
+		t.Fatalf("ordinary target should remain ready:\n%s", controlOut.String())
+	}
+	if got, err := os.ReadFile(control); err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("check changed control target: bytes=%q err=%v", got, err)
+	}
+}
+
 // TestSecretsCheckTildeTargetWithoutHomeIsIssue pins parity with injection:
 // check must not inspect a literal ./~/ path when tilde expansion is impossible.
 func TestSecretsCheckTildeTargetWithoutHomeIsIssue(t *testing.T) {
