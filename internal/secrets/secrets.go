@@ -190,9 +190,19 @@ func injectOne(key, val, dest, pattern string) InjectResult {
 	// this function follows links, so a link left
 	// by chezmoi/stow or a hand-made alias would have its TARGET rewritten —
 	// and a dangling one would grow a file wherever it points. Refuse loudly;
-	// removing or replacing the link is the user's call.
-	if info, err := os.Lstat(dest); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: fmt.Errorf("dest %q is a symlink; remove it before injecting", dest)}
+	// removing or replacing the link is the user's call. Special files are not
+	// injection targets either: reading a FIFO can block, and replacing a
+	// socket or device with an atomic file write would destroy its endpoint.
+	if info, err := os.Lstat(dest); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: fmt.Errorf("dest %q is a symlink; remove it before injecting", dest)}
+		}
+		if info.IsDir() {
+			return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: fmt.Errorf("read dest: %q is a directory", dest)}
+		}
+		if !info.Mode().IsRegular() {
+			return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: fmt.Errorf("dest %q is not a regular file; refusing to inject", dest)}
+		}
 	}
 
 	// Never inject into nestor's own config file: the append/rewrite paths

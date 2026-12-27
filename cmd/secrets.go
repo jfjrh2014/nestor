@@ -288,6 +288,9 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 				} else if info.IsDir() {
 					p.Error(fmt.Sprintf("%s: target is a directory; injection will refuse it", dest))
 					issues++
+				} else if !info.Mode().IsRegular() {
+					p.Error(fmt.Sprintf("%s: target is not a regular file; injection will refuse it", dest))
+					issues++
 				} else {
 					p.OK(dest)
 				}

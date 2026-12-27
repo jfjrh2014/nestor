@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -700,6 +701,33 @@ func TestInjectOneRefusesSymlinkDest(t *testing.T) {
 	}
 	if string(got) != "oauth_token: old\n" {
 		t.Fatalf("target was written through the link: %q", got)
+	}
+}
+
+// TestInjectOneRefusesNonRegularDest: a Unix socket is not a file that secret
+// injection can safely read and atomically replace. It must refuse before
+// touching the socket path.
+func TestInjectOneRefusesNonRegularDest(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "secret.sock")
+	listener, err := net.Listen("unix", dest)
+	if err != nil {
+		t.Skipf("Unix sockets unavailable: %v", err)
+	}
+	defer listener.Close()
+
+	r := injectOne("token", "secret", dest, "token={{.Key}}")
+	if r.Status != StatusError {
+		t.Fatalf("expected StatusError for non-regular dest, got %+v", r)
+	}
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "not a regular file") {
+		t.Fatalf("expected non-regular-file refusal, got %v", r.Err)
+	}
+	info, err := os.Lstat(dest)
+	if err != nil {
+		t.Fatalf("socket path disappeared: %v", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("socket path was replaced: mode=%v", info.Mode())
 	}
 }
 

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -620,6 +621,66 @@ secrets:
 	}
 	if len(entries) != 0 {
 		t.Fatalf("check wrote into directory target: %v", entries)
+	}
+}
+
+// TestSecretsCheckNonRegularTargetIsIssue pins dry-run/writer parity for a
+// special file: the check must not call a socket target ready when injection
+// cannot safely read or replace it.
+func TestSecretsCheckNonRegularTargetIsIssue(t *testing.T) {
+	const key = "NESTOR_CHECK_SOCKET_KEY"
+	t.Setenv(key, "present")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	target := filepath.Join(dir, "secret.sock")
+	listener, err := net.Listen("unix", target)
+	if err != nil {
+		t.Skipf("Unix sockets unavailable: %v", err)
+	}
+	defer listener.Close()
+	configText := strings.Join([]string{
+		"version: 1",
+		"secrets:",
+		"  provider: env",
+		"  mappings:",
+		"    - key: " + key,
+		"      inject:",
+		"        " + target + ": \"token={{." + key + "}}\"",
+	}, "\n") + "\n"
+	writeFile(t, cfgPath, configText)
+
+	checkOut := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, checkOut); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, checkOut.String())
+	}
+	body := checkOut.String()
+	if !strings.Contains(body, target+": target is not a regular file; injection will refuse it") {
+		t.Fatalf("special target was not reported as an issue:\n%s", body)
+	}
+	if !strings.Contains(body, "issue(s) found") || strings.Contains(body, "all secrets reachable") {
+		t.Fatalf("special target did not prevent a ready diagnosis:\n%s", body)
+	}
+
+	injectOut := &bytes.Buffer{}
+	if code := runSecretsInjectForTest(t, cfgPath, injectOut); code != 0 {
+		t.Fatalf("inject returned command error: %d\n%s", code, injectOut.String())
+	}
+	if !strings.Contains(injectOut.String(), "not a regular file") || !strings.Contains(injectOut.String(), "0 injected, 1 failed") {
+		t.Fatalf("inject did not refuse the same target:\n%s", injectOut.String())
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		t.Fatalf("socket path disappeared: %v", err)
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("socket path was replaced: mode=%v", info.Mode())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("unexpected files created beside config and socket: %v", entries)
 	}
 }
 
