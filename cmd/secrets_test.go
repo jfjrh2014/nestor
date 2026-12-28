@@ -624,6 +624,76 @@ secrets:
 	}
 }
 
+// TestSecretsCheckUnreadableRegularTargetIsIssue pins the read-permission half
+// of dry-run/writer parity. Injection refuses a regular file it cannot read;
+// check must not report that target ready or alter either it or a valid control.
+func TestSecretsCheckUnreadableRegularTargetIsIssue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mode bits are required")
+	}
+	const key = "NESTOR_CHECK_UNREADABLE_REGULAR_KEY"
+	t.Setenv(key, "present")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+	target := filepath.Join(dir, "unreadable.conf")
+	control := filepath.Join(dir, "control.conf")
+	before := []byte("user-data=keep\n")
+	if err := os.WriteFile(target, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(target, 0o600) })
+	f, err := os.Open(target)
+	if err == nil {
+		_ = f.Close()
+		t.Skip("current user can read a mode-000 file")
+	}
+	if !os.IsPermission(err) {
+		t.Fatalf("opening mode-000 target: got %v, want permission error", err)
+	}
+	if err := os.WriteFile(control, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, cfgPath, `version: 1
+secrets:
+  provider: env
+  mappings:
+    - key: `+key+`
+      inject:
+        `+target+`: "token={{.`+key+`}}"
+        `+control+`: "token={{.`+key+`}}"
+`)
+
+	out := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, out); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, out.String())
+	}
+	body := out.String()
+	if !strings.Contains(body, target+": cannot read target; injection will refuse it") {
+		t.Fatalf("unreadable regular target was not reported as an issue:\n%s", body)
+	}
+	if !strings.Contains(body, control) || strings.Contains(body, control+": cannot read target") {
+		t.Fatalf("readable control target should remain ready:\n%s", body)
+	}
+	if !strings.Contains(body, "1 issue(s) found") || strings.Contains(body, "all secrets reachable") {
+		t.Fatalf("unreadable target must prevent a ready diagnosis:\n%s", body)
+	}
+
+	if err := os.Chmod(target, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("check changed unreadable target: bytes=%q err=%v", got, err)
+	}
+	got, err = os.ReadFile(control)
+	if err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("check changed control target: bytes=%q err=%v", got, err)
+	}
+}
+
 // TestSecretsCheckNonRegularTargetIsIssue pins dry-run/writer parity for a
 // special file: the check must not call a socket target ready when injection
 // cannot safely read or replace it.

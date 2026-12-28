@@ -164,6 +164,16 @@ func runSecretsInjectProfileOut(ctx context.Context, profileName string, w io.Wr
 	return nil
 }
 
+func checkInjectTargetReadable(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(io.Discard, f)
+	return err
+}
+
 func runSecretsCheck(ctx context.Context, w io.Writer) error {
 	return runSecretsCheckProfileOut(ctx, "", w)
 }
@@ -290,6 +300,9 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 					issues++
 				} else if !info.Mode().IsRegular() {
 					p.Error(fmt.Sprintf("%s: target is not a regular file; injection will refuse it", dest))
+					issues++
+				} else if readErr := checkInjectTargetReadable(targetPath); readErr != nil {
+					p.Error(fmt.Sprintf("%s: cannot read target; injection will refuse it: %v", dest, readErr))
 					issues++
 				} else {
 					p.OK(dest)
