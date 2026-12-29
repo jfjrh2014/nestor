@@ -877,6 +877,94 @@ func TestSecretsCheckCustomConfigSelfInjectTargetIsIssue(t *testing.T) {
 	}
 }
 
+// TestSecretsCheckDanglingParentSymlinkIsIssue pins dry-run parity when a
+// target is below a dangling parent symlink. Lstat on the target reports
+// ENOENT, but inject cannot create the parent through the unresolved link.
+func TestSecretsCheckDanglingParentSymlinkIsIssue(t *testing.T) {
+	const key = "NESTOR_CHECK_DANGLING_PARENT_KEY"
+	t.Setenv(key, "present")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "nestor.yml")
+
+	missingDir := filepath.Join(dir, "not-created")
+	brokenParent := filepath.Join(dir, "redirect")
+	if err := os.Symlink(missingDir, brokenParent); err != nil {
+		t.Fatal(err)
+	}
+	brokenTarget := filepath.Join(brokenParent, "nested", "secret.conf")
+
+	realDir := filepath.Join(dir, "real")
+	if err := os.Mkdir(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validParent := filepath.Join(dir, "linked")
+	if err := os.Symlink(realDir, validParent); err != nil {
+		t.Fatal(err)
+	}
+	validTarget := filepath.Join(validParent, "control.conf")
+
+	ordinaryTarget := filepath.Join(dir, "new", "nested", "ordinary.conf")
+	writeFile(t, cfgPath, "version: 1\nsecrets:\n  provider: env\n  mappings:\n    - key: "+key+"\n      inject:\n        "+brokenTarget+": \"broken={{."+key+"}}\"\n        "+validTarget+": \"valid={{."+key+"}}\"\n        "+ordinaryTarget+": \"ordinary={{."+key+"}}\"\n")
+	configBefore, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkOut := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, checkOut); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, checkOut.String())
+	}
+	body := checkOut.String()
+	if !strings.Contains(body, "issue(s) found") || strings.Contains(body, "all secrets reachable") || strings.Contains(body, brokenTarget+" (will be created)") {
+		t.Errorf("dangling parent symlink was reported ready:\n%s", body)
+	}
+	if !strings.Contains(body, validTarget+" (will be created)") {
+		t.Errorf("valid directory symlink was rejected:\n%s", body)
+	}
+	if !strings.Contains(body, ordinaryTarget+" (will be created)") {
+		t.Errorf("ordinary missing parents were rejected:\n%s", body)
+	}
+	if _, err := os.Lstat(filepath.Join(realDir, "control.conf")); !os.IsNotExist(err) {
+		t.Errorf("check created valid-symlink target: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "new")); !os.IsNotExist(err) {
+		t.Errorf("check created ordinary missing parent: %v", err)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Errorf("check created dangling symlink target: %v", err)
+	}
+	configAfter, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(configAfter, configBefore) {
+		t.Errorf("check changed config: bytes=%q err=%v", configAfter, err)
+	}
+
+	injectOut := &bytes.Buffer{}
+	if code := runSecretsInjectForTest(t, cfgPath, injectOut); code != 0 {
+		t.Fatalf("inject returned command error: %d\n%s", code, injectOut.String())
+	}
+	if !strings.Contains(injectOut.String(), "2 injected, 1 failed") {
+		t.Fatalf("inject results did not distinguish blocked and creatable parents:\n%s", injectOut.String())
+	}
+	if _, err := os.Lstat(brokenTarget); !os.IsNotExist(err) {
+		t.Errorf("inject created target through dangling symlink: %v", err)
+	}
+	if info, err := os.Lstat(brokenParent); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("parent symlink changed: info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(missingDir); !os.IsNotExist(err) {
+		t.Errorf("dangling symlink target unexpectedly created: %v", err)
+	}
+	for _, tc := range []struct {
+		path string
+		want string
+	}{{validTarget, "valid=present\n"}, {ordinaryTarget, "ordinary=present\n"}} {
+		got, err := os.ReadFile(tc.path)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("inject control %q = %q, %v; want %q", tc.path, got, err, tc.want)
+		}
+	}
+}
+
 // TestSecretsCheckTildeTargetWithoutHomeIsIssue pins parity with injection:
 // check must not inspect a literal ./~/ path when tilde expansion is impossible.
 func TestSecretsCheckTildeTargetWithoutHomeIsIssue(t *testing.T) {

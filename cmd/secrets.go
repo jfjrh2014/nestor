@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 
 	"github.com/jfjrh2014/nestor/internal/config"
 	"github.com/jfjrh2014/nestor/internal/pathutil"
@@ -174,6 +175,36 @@ func checkInjectTargetReadable(path string) error {
 	return err
 }
 
+// checkMissingInjectTargetParent detects dangling symlinks in the existing
+// ancestor chain of a missing target. It does not guarantee writability or
+// guard against later filesystem changes; it preserves valid links to dirs.
+func checkMissingInjectTargetParent(targetPath string) error {
+	parent := filepath.Dir(targetPath)
+	for {
+		info, err := os.Lstat(parent)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				info, err = os.Stat(parent)
+				if err != nil {
+					return fmt.Errorf("parent %q symlink target cannot be inspected: %w", parent, err)
+				}
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("parent %q is not a directory", parent)
+			}
+			return nil
+		}
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect parent %q: %w", parent, err)
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			return nil
+		}
+		parent = next
+	}
+}
+
 func runSecretsCheck(ctx context.Context, w io.Writer) error {
 	return runSecretsCheckProfileOut(ctx, "", w)
 }
@@ -308,7 +339,12 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 					p.OK(dest)
 				}
 			} else if os.IsNotExist(statErr) {
-				p.Info(fmt.Sprintf("%s (will be created)", dest))
+				if parentErr := checkMissingInjectTargetParent(targetPath); parentErr != nil {
+					p.Error(fmt.Sprintf("%s: cannot create target parent: %v", dest, parentErr))
+					issues++
+				} else {
+					p.Info(fmt.Sprintf("%s (will be created)", dest))
+				}
 			} else {
 				p.Error(fmt.Sprintf("%s: cannot inspect target: %v", dest, statErr))
 				issues++
