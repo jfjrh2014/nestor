@@ -277,6 +277,77 @@ func TestInjectAllNoResolvedValue(t *testing.T) {
 	}
 }
 
+// TestInjectAllRefusesEmptyResolvedValueWithoutWriting pins the dry-run/writer
+// contract: CLI providers can return only whitespace, which Resolve trims to
+// an empty value. secrets check reports that value as an issue, so inject must
+// not erase an existing value or create a blank secret file.
+func TestInjectAllRefusesEmptyResolvedValueWithoutWriting(t *testing.T) {
+	mock := &mockCmdOut{out: []byte("\n")}
+	defer swapCmdOut(mock)()
+
+	emptyValue, err := OnePasswordProvider{}.Resolve("op://vault/item/token")
+	if err != nil {
+		t.Fatalf("resolve empty provider result: %v", err)
+	}
+	if emptyValue != "" {
+		t.Fatalf("trimmed provider value = %q, want empty", emptyValue)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		existing   []byte
+		wantExists bool
+	}{
+		{name: "existing target remains intact", existing: []byte("token=old\n"), wantExists: true},
+		{name: "missing target is not created"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dest := filepath.Join(dir, "nested", "token.conf")
+			if tc.wantExists {
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(dest, tc.existing, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			mappings := []Mapping{{
+				Key:    "token",
+				Inject: map[string]string{dest: "token={{.Key}}"},
+			}}
+			results := InjectAll(map[string]string{"token": emptyValue}, mappings)
+			if len(results) != 1 || results[0].Status != StatusError {
+				t.Fatalf("empty value should be refused, got %+v", results)
+			}
+			if results[0].Err == nil || !strings.Contains(results[0].Err.Error(), "empty") {
+				t.Fatalf("expected empty-value refusal, got %v", results[0].Err)
+			}
+
+			if tc.wantExists {
+				got, err := os.ReadFile(dest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != string(tc.existing) {
+					t.Fatalf("existing target changed: got %q, want %q", got, tc.existing)
+				}
+			} else {
+				if _, err := os.Stat(dest); !os.IsNotExist(err) {
+					t.Fatalf("empty target was created or inspection failed: %v", err)
+				}
+				if _, err := os.Stat(filepath.Dir(dest)); !os.IsNotExist(err) {
+					t.Fatalf("empty target parent was created or inspection failed: %v", err)
+				}
+			}
+		})
+	}
+	if len(mock.calls) != 1 {
+		t.Fatalf("provider calls = %d, want 1", len(mock.calls))
+	}
+}
+
 // TestInjectAllMkdirBlocked covers the mkdir-error branch: a regular file
 // sitting where a directory would need to be created makes MkdirAll fail,
 // which must surface as a StatusError result rather than a panic.

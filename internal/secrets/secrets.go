@@ -185,6 +185,9 @@ func injectOne(key, val, dest, pattern string) InjectResult {
 	if destErr != nil {
 		return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: destErr}
 	}
+	if val == "" {
+		return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: fmt.Errorf("resolved value is empty")}
+	}
 
 	// Never write through a pre-existing symlink at dest: every write path in
 	// this function follows links, so a link left
