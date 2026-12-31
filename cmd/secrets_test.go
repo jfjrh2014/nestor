@@ -965,6 +965,50 @@ func TestSecretsCheckDanglingParentSymlinkIsIssue(t *testing.T) {
 	}
 }
 
+// TestSecretsCheckHardLinkConfigAliasIsIssue pins the live-config guard by
+// file identity as well as path spelling. A hard-link alias must not look like
+// an ordinary ready injection target in the dry run.
+func TestSecretsCheckHardLinkConfigAliasIsIssue(t *testing.T) {
+	const key = "NESTOR_CHECK_HARDLINK_CONFIG_KEY"
+	t.Setenv(key, "present")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfgPath := filepath.Join(home, "custom.yml")
+	alias := filepath.Join(home, "config-alias.yml")
+	original := "version: 1\nsecrets:\n  provider: env\n  mappings:\n    - key: " + key + "\n      inject:\n        " + alias + ": \"token={{." + key + "}}\"\n"
+	writeFile(t, cfgPath, original)
+	if err := os.Link(cfgPath, alias); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	cfgInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasInfo, err := os.Stat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(cfgInfo, aliasInfo) {
+		t.Fatal("fixture paths are not hard links to the same file")
+	}
+
+	out := &bytes.Buffer{}
+	if code := runSecretsCheckForTest(t, cfgPath, out); code != 0 {
+		t.Fatalf("check returned command error: %d\n%s", code, out.String())
+	}
+	body := out.String()
+	want := alias + ": target is nestor's own config file; injection will refuse it"
+	if !strings.Contains(body, want) || !strings.Contains(body, "1 issue(s) found") || strings.Contains(body, "all secrets reachable") {
+		t.Fatalf("hard-link alias was not reported as a config-target issue:\n%s", body)
+	}
+	for _, name := range []string{cfgPath, alias} {
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != original {
+			t.Fatalf("dry run changed %s: bytes=%q err=%v", name, got, err)
+		}
+	}
+}
+
 // TestSecretsCheckTildeTargetWithoutHomeIsIssue pins parity with injection:
 // check must not inspect a literal ./~/ path when tilde expansion is impossible.
 func TestSecretsCheckTildeTargetWithoutHomeIsIssue(t *testing.T) {

@@ -315,8 +315,7 @@ func runSecretsCheckProfileOut(ctx context.Context, profileName string, w io.Wri
 				issues++
 				continue
 			}
-			isConfigTarget := pathutil.IsSelfInject(dest, home) ||
-				(path != "" && pathutil.CanonicalDest(targetPath, home) == pathutil.CanonicalDest(path, home))
+			isConfigTarget := secrets.IsLiveConfigTarget(targetPath, path, home)
 			if isConfigTarget {
 				p.Error(fmt.Sprintf("%s: target is nestor's own config file; injection will refuse it", dest))
 				issues++

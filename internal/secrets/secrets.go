@@ -180,8 +180,31 @@ func (s Status) String() string {
 	return "unknown"
 }
 
+// IsLiveConfigTarget reports whether dest is the default XDG config or the
+// active config path, comparing existing paths by file identity as well as
+// spelling so a hard-link alias cannot bypass the live-config guard. It follows
+// symlinks for identity checks; write and check callers separately reject a
+// symlink at the destination itself.
+func IsLiveConfigTarget(dest, live, home string) bool {
+	if pathutil.IsSelfInject(dest, home) {
+		return true
+	}
+	if live == "" {
+		return false
+	}
+	destPath := pathutil.CanonicalDest(dest, home)
+	livePath := pathutil.CanonicalDest(live, home)
+	if destPath == livePath {
+		return true
+	}
+	destInfo, destErr := os.Stat(destPath)
+	liveInfo, liveErr := os.Stat(livePath)
+	return destErr == nil && liveErr == nil && os.SameFile(destInfo, liveInfo)
+}
+
 func injectOne(key, val, dest, pattern string) InjectResult {
-	dest, destErr := pathutil.ResolveHome(dest, currentHome())
+	home := currentHome()
+	dest, destErr := pathutil.ResolveHome(dest, home)
 	if destErr != nil {
 		return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: destErr}
 	}
@@ -218,8 +241,7 @@ func injectOne(key, val, dest, pattern string) InjectResult {
 	// mapping too; the guard here also covers configs written by hand or by
 	// an older nestor that never validated. ConfigPathFn is a test seam.
 	live := configPathFn()
-	destAbs := pathutil.CanonicalDest(dest, currentHome())
-	if pathutil.IsSelfInject(dest, currentHome()) || (live != "" && destAbs == pathutil.CanonicalDest(live, currentHome())) {
+	if IsLiveConfigTarget(dest, live, home) {
 		return InjectResult{Key: key, Dest: dest, Status: StatusError, Err: fmt.Errorf("dest %q is nestor's own config file; refusing to inject into it", dest)}
 	}
 

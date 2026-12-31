@@ -1072,6 +1072,52 @@ func TestInjectOneRefusesLiveConfigPath(t *testing.T) {
 	}
 }
 
+// TestInjectOneRefusesHardLinkToLiveConfig: an alias to the active config has
+// a different pathname but the same file identity. Treat it as self-injection
+// rather than replacing just one name with a secret-bearing copy.
+func TestInjectOneRefusesHardLinkToLiveConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	cfgPath := filepath.Join(dir, "work", "my.yml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := []byte("version: 1\n")
+	if err := os.WriteFile(cfgPath, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "config-alias.yml")
+	if err := os.Link(cfgPath, alias); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	cfgInfo, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasInfo, err := os.Stat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(cfgInfo, aliasInfo) {
+		t.Fatal("fixture paths are not hard links to the same file")
+	}
+
+	orig := configPathFn
+	configPathFn = func() string { return cfgPath }
+	defer func() { configPathFn = orig }()
+
+	r := injectOne("token", "s3cret", alias, "token={{.Key}}")
+	if r.Status != StatusError || r.Err == nil || !strings.Contains(r.Err.Error(), "own config file") {
+		t.Fatalf("hard-link alias must be refused as the active config, got %+v", r)
+	}
+	for _, name := range []string{cfgPath, alias} {
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != string(original) {
+			t.Fatalf("refusal changed %s: bytes=%q err=%v", name, got, err)
+		}
+	}
+}
+
 // TestInjectOneRefusesRelativeConfigDest: a dest typed relative to the cwd
 // that lands on the live config file must collide too.
 func TestInjectOneRefusesRelativeConfigDest(t *testing.T) {
