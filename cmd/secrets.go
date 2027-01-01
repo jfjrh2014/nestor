@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/jfjrh2014/nestor/internal/config"
 	"github.com/jfjrh2014/nestor/internal/pathutil"
@@ -175,10 +176,128 @@ func checkInjectTargetReadable(path string) error {
 	return err
 }
 
-// checkMissingInjectTargetParent detects dangling symlinks in the existing
-// ancestor chain of a missing target. It does not guarantee writability or
-// guard against later filesystem changes; it preserves valid links to dirs.
+// checkMissingTargetDotDotPrefix detects a path component before ".." that is
+// absent and outside the directory MkdirAll will create. Such a raw path still
+// cannot be resolved by the later rename, even though filepath.Dir cleans the
+// missing component away.
+func checkMissingTargetDotDotPrefix(targetPath string) error {
+	parts := strings.Split(filepath.ToSlash(targetPath), "/")
+	mkdirParent := filepath.Dir(targetPath)
+	for i, part := range parts {
+		if part != ".." {
+			continue
+		}
+
+		prefix := filepath.FromSlash(strings.Join(parts[:i], "/"))
+		if prefix == "" {
+			prefix = "."
+		}
+		info, err := os.Stat(prefix)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("parent component %q before '..' is not a directory", prefix)
+			}
+			if err := checkDotDotSymlinkParent(prefix, parts[i+1:len(parts)-1], mkdirParent); err != nil {
+				return err
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect parent component %q before '..': %w", prefix, err)
+		}
+
+		// A missing prefix is acceptable only if MkdirAll on the cleaned
+		// destination parent would create it as part of that parent path.
+		cleanPrefix := filepath.Clean(prefix)
+		rel, err := filepath.Rel(cleanPrefix, mkdirParent)
+		if err != nil {
+			return fmt.Errorf("compare parent component %q with %q: %w", cleanPrefix, mkdirParent, err)
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("parent component %q before '..' is missing and will not be created", prefix)
+		}
+	}
+	return nil
+}
+
+// checkDotDotSymlinkParent checks whether a symlink before ".." redirects the
+// raw target parent away from the cleaned parent that injection will create.
+func checkDotDotSymlinkParent(prefix string, suffix []string, mkdirParent string) error {
+	resolvedPrefix, err := filepath.EvalSymlinks(prefix)
+	if err != nil {
+		return fmt.Errorf("resolve parent component %q before '..': %w", prefix, err)
+	}
+	resolvedPrefix, err = filepath.Abs(resolvedPrefix)
+	if err != nil {
+		return fmt.Errorf("resolve parent component %q before '..': %w", prefix, err)
+	}
+	cleanPrefix, err := filepath.Abs(filepath.Clean(prefix))
+	if err != nil {
+		return fmt.Errorf("resolve parent component %q before '..': %w", prefix, err)
+	}
+	if resolvedPrefix == cleanPrefix {
+		return nil
+	}
+
+	actualParent := filepath.Dir(resolvedPrefix)
+	for _, part := range suffix {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			actualParent = filepath.Dir(actualParent)
+			continue
+		}
+		candidate := filepath.Join(actualParent, filepath.FromSlash(part))
+		resolved, resolveErr := filepath.EvalSymlinks(candidate)
+		if resolveErr == nil {
+			actualParent = resolved
+		} else if os.IsNotExist(resolveErr) {
+			actualParent = candidate
+		} else {
+			return fmt.Errorf("inspect raw target parent %q: %w", candidate, resolveErr)
+		}
+	}
+
+	actualParent, err = filepath.Abs(actualParent)
+	if err != nil {
+		return fmt.Errorf("resolve raw target parent %q: %w", actualParent, err)
+	}
+	mkdirParent, err = filepath.Abs(mkdirParent)
+	if err != nil {
+		return fmt.Errorf("resolve injector parent %q: %w", mkdirParent, err)
+	}
+	if actualParent == mkdirParent {
+		return nil
+	}
+	if info, statErr := os.Stat(actualParent); statErr == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("raw target parent %q is not a directory", actualParent)
+		}
+		return nil
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspect raw target parent %q: %w", actualParent, statErr)
+	}
+
+	rel, err := filepath.Rel(actualParent, mkdirParent)
+	if err != nil {
+		return fmt.Errorf("compare raw target parent %q with injector parent %q: %w", actualParent, mkdirParent, err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("raw target parent %q is missing and will not be created by injector parent %q", actualParent, mkdirParent)
+	}
+	return nil
+}
+
+// checkMissingInjectTargetParent detects missing or dangling path components
+// that would prevent the injector from creating a missing target. It does not
+// guarantee writability or guard against later filesystem changes; it preserves
+// valid links to dirs.
 func checkMissingInjectTargetParent(targetPath string) error {
+	if err := checkMissingTargetDotDotPrefix(targetPath); err != nil {
+		return err
+	}
+
 	parent := filepath.Dir(targetPath)
 	for {
 		info, err := os.Lstat(parent)
